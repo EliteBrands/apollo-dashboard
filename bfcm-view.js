@@ -143,6 +143,7 @@
       saving: {}, who: SAVER() ? SAVER().loadName() : '', pendingRid: {}, holds: {}, focusSave: null,
       fetchSeq: 0, appliedSeq: 0, errStreak: 0, pollSkip: 0,
       banners: {}, alertsShown: null, scopeMsg: { budget: '', targets: '' }, paintAfterClick: false, freshSlow: false,
+      storeRows: [], storeError: null, storeStale: false, storeGoodText: null, sigParts: null,   // v4.1 store pacing card (BFCM Store Daily); optional, never blocks the view
     };
     el.className = '';
     el.innerHTML = '<div class="bf"><div class="loading" role="status">Loading the day-by-day sale data…</div></div>';
@@ -154,6 +155,7 @@
   }
   function unmount() {
     timers.forEach(t => clearInterval(t)); timers = [];
+    storeTimers.forEach(t => clearTimeout(t)); storeTimers = [];   // a store fetch still waiting never fires after this
     handlers.forEach(h => { if (typeof h[0].removeEventListener === 'function') h[0].removeEventListener(h[1], h[2]); }); handlers = [];
     destroyCharts();
     announce('');
@@ -175,11 +177,32 @@
       .then(r => { if (r.ok === false) throw new Error('HTTP ' + r.status); return r.text(); })
       .then(t => /^\s*</.test(t) ? { err: 'html' } : { text: t }, () => ({ err: 'net' }));
   }
+  // the store tab rides along with the other three, but it can never hold the page up: its fetch is raced against a
+  // 10 s timer that answers like a failed fetch (the card keeps its last good rows, or says "no data yet"). An answer
+  // that lands after the timer goes to onLate, so it is shown when it lands, not 15 minutes later. An index.html from
+  // before v4.1 (a cached copy can run this file for ~10 min) has no storeCsvUrl: nothing is fetched.
+  const STORE_TIMEOUT_MS = 10000;
+  let storeTimers = [];
+  function getStore(url, onLate) {
+    if (!url) return Promise.resolve({ err: 'off' });
+    return new Promise(resolve => {
+      let id = null, timedOut = false;
+      const drop = () => { clearTimeout(id); storeTimers = storeTimers.filter(t => t !== id); };
+      id = setTimeout(() => { timedOut = true; drop(); resolve({ err: 'timeout' }); }, STORE_TIMEOUT_MS);
+      storeTimers.push(id);
+      get(url).then(v => { if (!timedOut) { drop(); resolve(v); } else if (onLate) onLate(v); });
+    });
+  }
+  // the refresh signature, one slot per tab. The store slot is its last good answer when this one failed, so a store
+  // fetch that fails now and then never forces a repaint
+  const SIG_SEP = String.fromCharCode(0);
+  const slotOf = o => (o.err ? '!' + o.err : o.text);
+  const storeSlot = o => (o.err && S.storeGoodText != null ? S.storeGoodText : slotOf(o));
   function refresh() {
     if (!S || !S.mounted) return Promise.resolve();
     const my = gen, B = ctx.CHANNELS.bfcm, seq = ++S.fetchSeq;
     S.lastFetchAt = Date.now();
-    return Promise.all([get(B.dailyCsvUrl), get(B.configCsvUrl), get(B.logCsvUrl)]).then(r => {
+    return Promise.all([get(B.dailyCsvUrl), get(B.configCsvUrl), get(B.logCsvUrl), getStore(B.storeCsvUrl, v => lateStore(v, my, seq))]).then(r => {
       if (my !== gen || !S.mounted) return;
       if (seq < S.appliedSeq) return;   // an older refresh answering after a newer one never overwrites it
       S.appliedSeq = seq;
@@ -189,26 +212,42 @@
       S.pollSkip = S.errStreak >= 2 ? Math.min(maxSkip, Math.pow(2, S.errStreak - 1) - 1) : 0;
       // nothing changed since the last load: keep the page as it is (chart, open panels); the 60 s timer
       // still re-checks staleness and the today marker. The freshness line still says when the refresh slows down.
-      const sig = r.map(o => o.err ? '!' + o.err : o.text).join('\u0000');
+      const parts = [slotOf(r[0]), slotOf(r[1]), slotOf(r[2]), storeSlot(r[3])], sig = parts.join(SIG_SEP);
       if (S.loaded && sig === S.sig) {
         if (!r[0].err && !S.fetchError) S.lastOkAt = Date.now();   // an answer that could not be read is not a good load
         if (S.rows.length && (S.errStreak >= 2) !== S.freshSlow) setHTML('bf-fresh', freshHTML());
         return;
       }
-      S.sig = sig;
-      try { apply(r[0], r[1], r[2]); paint(); } catch (e) { broken(e); }
+      // only the store answer changed: patch the store card alone (a full repaint would close open panels)
+      const storeOnly = S.loaded && !!S.sigParts && parts[0] === S.sigParts[0] && parts[1] === S.sigParts[1] && parts[2] === S.sigParts[2];
+      S.sig = sig; S.sigParts = parts;
+      if (storeOnly) {
+        if (!r[0].err && !S.fetchError) S.lastOkAt = Date.now();
+        applyStores(r[3]); patchStores();
+        return;
+      }
+      try { apply(r[0], r[1], r[2], r[3]); paint(); } catch (e) { broken(e); }
     });
+  }
+  // a store answer that landed after its 10 s timer, for the newest refresh: shown now by patching the card (an answer
+  // the card already shows, or a failed one, changes nothing)
+  function lateStore(v, my, seq) {
+    if (my !== gen || !S || !S.mounted || seq !== S.fetchSeq || seq !== S.appliedSeq || !v || v.err || v.text === S.storeGoodText) return;
+    applyStores(v);
+    if (S.sigParts) { S.sigParts[3] = storeSlot(v); S.sig = S.sigParts.join(SIG_SEP); }
+    patchStores();
   }
   // a fault while reading or showing the figures: a plain alert in place of the view (never the loading text left
   // on screen), the detail in the console; the next refresh tries again even when the sheet has not changed
   function broken(e) {
     try { if (typeof console !== 'undefined' && console.error) console.error('BFCM view could not show the figures:', e); } catch (_) { /* no console */ }
     try { destroyCharts(); } catch (_) { charts = []; }
-    if (S) { S.sig = ''; S.alertsShown = null; S.banners = {}; }
+    if (S) { S.sig = ''; S.sigParts = null; S.alertsShown = null; S.banners = {}; }
     el.className = '';
     el.innerHTML = '<div class="bf"><div class="bf-alert" role="alert">Something went wrong showing these figures. Please refresh the page.</div></div>';
   }
-  function apply(d, c, l) {
+  function apply(d, c, l, s) {
+    applyStores(s);
     if (d.err) S.fetchError = S.rows.length ? 'refresh' : 'load';   // a failed refresh keeps the last good rows
     else {
       const p = C.parseDaily(d.text, ctx.parseCSV);
@@ -230,6 +269,16 @@
     }
     S.loaded = true;
     S.dataVersion++;
+  }
+  // the store tab is optional: a failed fetch, a missing tab (gviz then answers with Sheet1), a header that does not match
+  // or any fault while reading it leaves the card on "Store pacing: no data yet" and never reaches the rest of the view
+  // (it can never throw into apply). A refresh that fails after a good load keeps the last good store rows.
+  function applyStores(s) {
+    try {
+      const p = (!s || s.err || typeof C.parseStoreDaily !== 'function') ? { error: (s && s.err) || 'off' } : C.parseStoreDaily(s.text, ctx.parseCSV);
+      if (!p.error) { S.storeRows = p.rows; S.storeError = null; S.storeGoodText = s.text; }
+      else if (!S.storeRows.length) S.storeError = String(p.error);
+    } catch (e) { if (!S.storeRows.length) { S.storeRows = []; S.storeError = 'fault'; } }
   }
   // a save left "Not confirmed" whose value a fresh read of the sheet now shows did land: it is settled (the "Set by"
   // line takes over from the Unconfirmed badge)
@@ -258,7 +307,8 @@
   function tick() {
     if (!S || !S.mounted || !S.loaded) return;
     const st = S.rows.length ? C.staleness(S.rows, new Date(Date.now())) : null;
-    if (torontoToday() !== S.today || staleKeyOf(st) !== S.staleKey) paint(false, true);
+    // the store card's "Not updated" warning can also appear with no new answer from the sheet (the pull just ages)
+    if (torontoToday() !== S.today || staleKeyOf(st) !== S.staleKey || storeStaleNow() !== S.storeStale) paint(false, true);
   }
   const staleKeyOf = st => st ? SOURCES.map(s => st[s].stale ? 1 : 0).join('') : '';
   function onVisibility() { if (S && S.mounted && isVisible() && Date.now() - S.lastFetchAt > STALE_REFETCH_MS) refresh(); }
@@ -610,6 +660,7 @@
       if (!fromTick) S.pendingData = true;
       S.stale = S.rows.length ? C.staleness(S.rows, new Date(Date.now())) : null;
       S.staleKey = staleKeyOf(S.stale);
+      S.storeStale = storeStaleNow();   // a held repaint records the store warning state too, so the 60 s timer does not repaint every minute
       const list = bannerList(), ah = alertsHTML(list);
       if (ah !== S.alertsShown) { setHTML('bf-alerts', ah); S.alertsShown = ah; }   // unchanged banners are left alone
       announceBanners(list.concat(cfgBanner()));
@@ -625,11 +676,12 @@
     S.today = torontoToday();
     S.stale = S.rows.length ? C.staleness(S.rows, new Date(Date.now())) : null;
     S.staleKey = staleKeyOf(S.stale);
+    S.storeStale = storeStaleNow();
     if (!S.month || C.saleMonths(S.cfg.saleStart, S.cfg.saleEnd).indexOf(S.month) < 0) S.month = defaultMonth();   // the sale window can move under a picked month
     computeWindow();
     const list = bannerList(), ah = alertsHTML(list);
     let h = '<div class="bf"><div id="bf-alerts" class="bf-alerts">' + ah + '</div>' + phaseHTML();
-    if (S.rows.length) h += dateBarHTML() + budgetHTML() + '<div id="bf-ret" class="bf-ret">' + returnsHTML() + '</div>' + forecastHTML();
+    if (S.rows.length) h += '<div id="bf-stores-wrap" class="bf-stores-wrap">' + storesHTML() + '</div>' + dateBarHTML() + budgetHTML() + '<div id="bf-ret" class="bf-ret">' + returnsHTML() + '</div>' + forecastHTML();
     el.className = '';
     el.innerHTML = h + '</div>';
     S.alertsShown = ah;
@@ -716,6 +768,91 @@
     const fresh = SOURCES.map(s => { const o = S.stale[s]; return TITLE[s] + ' ' + (o.newest ? torontoTime(o.newest) : 'not loaded'); }).join(' · ');
     return 'Data updated ' + fresh + ' (Toronto time). Refreshes every 15 minutes while this page is open' + (S.freshSlow ? ' (slower while the sheet is not answering)' : '') + '.' +
       (S.cfgKept ? ' Budget settings are from the previous load.' : '');
+  }
+
+  // ---- store pacing (v4.1): the BFCM Store Daily tab, the last 7 days per store. It does not follow the date bar (it
+  // always reads the newest days of its tab). Every word and number here is the view's own (fixed labels, numbers, ISO
+  // dates): no sheet text reaches the page, and a store the card does not know is never shown. Any fault while building
+  // it gives the "no data yet" line, never the page's "Something went wrong" alert. It sits in its own wrapper
+  // (#bf-stores-wrap), so a store-only change patches it alone (patchStores) and open panels stay open.
+  const STORE_LABEL = { USA: 'United States', CAN: 'Canada', AUS: 'Australia', Mixed: 'Mixed' };
+  const STORE_DAYS = 7;
+  // the lines under the card: the basis and Mixed; the days still coming in (only when the window has some) and what WATCH
+  // means (only when a store shows it); that this card, unlike the rest of the page, adds Google and Meta value
+  const STORE_FOOT_BASIS = 'Google + Meta in-platform value, both by purchase date. Mixed = campaigns that serve more than one store.';
+  const STORE_FOOT_ADDS = 'Unlike the rest of this page, this card adds Google and Meta value, as Maria\'s store targets do; an order both platforms claim counts twice, so it runs higher than store sales.';
+  const storeFootProv = n => (n === 1 ? 'The newest day is still coming in (Google keeps adding sales for about 2 days), so it never counts'
+    : 'The newest ' + n + ' days are still coming in (Google keeps adding sales for about 2 days), so they never count') + ' toward the hold rule and a hold can show up to 2 days late.';
+  const STORE_FOOT_WATCH = ' WATCH marks a store that would be held if those days stay under target.';
+  const x2 = v => fin(v) ? v.toFixed(2) + 'x' : '-';   // the store targets have two decimals (12.27x), so the card shows two
+  const storesNoneHTML = () => '<div id="bf-stores" class="bf-info">Store pacing: no data yet</div>';
+  // rows dated today (Toronto) or later are left out, so a hand-typed future row never moves the window (D8)
+  const storeSum = () => (S.storeRows.length && typeof C.storeSummary === 'function' ? C.storeSummary(S.storeRows, STORE_DAYS, torontoToday()) : null);
+  // how old the card's tab is: the newest day against the earlier of Toronto today minus 2 and the sale end (the writer
+  // stops there), and the newest usable pull (one later than now is ignored)
+  const storeAge = sum => C.storeStaleness(sum, torontoToday(), new Date(Date.now()), null, S.cfg && S.cfg.saleEnd);
+  // the card's tab is no longer being written (D4); never once the sale is over (the figures are then final)
+  function storeStaleNow() {
+    try {
+      if (saleOver() || typeof C.storeStaleness !== 'function') return false;
+      const st = storeAge(storeSum());
+      return !!(st && st.stale);
+    } catch (e) { return false; }
+  }
+  function storesHTML() {
+    try {
+      const sum = storeSum();
+      return sum ? storesCardHTML(sum) : storesNoneHTML();
+    } catch (e) { return storesNoneHTML(); }
+  }
+  // a store-only change (a refresh where only the store answer moved, or a late store answer): the card alone is
+  // rewritten, so the chart, open panels and focus elsewhere are left as they are
+  function patchStores() {
+    S.storeStale = storeStaleNow();
+    setHTML('bf-stores-wrap', storesHTML());
+  }
+  const DAY_WORDS = { over: 'at or over target', under: 'under target', provisional: 'still coming in', gap: 'no data' };
+  function storesCardHTML(sum) {
+    const prov = sum.provisional.length;
+    const dayWord = (st, d) => DAY_WORDS[d.state] || (st.mixed ? 'no target' : fin(d.roas) ? 'no target set' : 'no spend');
+    // oldest left, newest right; the label names every day with its state, oldest to newest
+    const strip = st => '<span class="bf-strip" role="img" aria-label="Day by day, oldest to newest: ' + st.days.map(d => dlong(d.date) + ' ' + dayWord(st, d)).join(', ') + '">' +
+      st.days.map(d => '<i class="bf-sd ' + d.state + '" title="' + dlong(d.date) + (fin(d.roas) ? ' · ' + x2(d.roas) : '') + ' · ' + dayWord(st, d) + '"></i>').join('') + '</span>';
+    const row = st => {
+      let name = STORE_LABEL[st.store];
+      const n = fin(st.streak) ? st.streak : 0;
+      // the streak counts settled days only (the days still coming in carry the last settled day's count). Held: the real
+      // N; WATCH (no flag yet, but counting the days still coming in it reaches 3); else how far it is from the hold
+      if (st.flag) name += ' <span class="bf-hold">' + C.HOLD_FLAG + '</span><small class="bf-hold-note">Under target ' + (n >= 3 ? n : 3) + ' settled days in a row: hold scaling (Maria\'s rule)</small>';
+      else if (st.watch) name += ' <span class="bf-watch">WATCH</span><small class="bf-watch-note">Under target ' + st.watch.n + ' days counting the ' + st.watch.prov + ' still coming in: watch</small>';
+      else if (n > 0) name += '<small>Under target ' + n + ' settled day' + (n === 1 ? '' : 's') + ' in a row' + (n < 3 ? ' (hold starts at 3)' : '') + '</small>';
+      if (st.gaps.length) name += '<small>missing ' + dlist(st.gaps) + '</small>';
+      // the verdict and its colour come from the SETTLED days only (the days still coming in read 2% to 7% low); the
+      // number shown stays the 7-day total. A held store keeps the words: over target on its settled days, but held
+      const over = fin(st.settledRoas) && fin(st.target) ? st.settledRoas >= st.target : null;
+      const verdict = over == null ? '' : st.flag ? (over ? 'over target; recent days under' : 'below target') : (over ? 'at or over target' : 'below target');
+      const roas = over == null ? x2(st.roas) : '<span class="bf-' + (over ? 'ok' : 'red') + '">' + x2(st.roas) + '</span><small>' + (prov ? 'settled ' + x2(st.settledRoas) + ', ' : '') + verdict + '</small>';
+      const under = st.mixed || !st.judgedDays ? '-' : st.underDays + ' of ' + st.judgedDays + ' settled';
+      // the decision columns first (7-day ROAS vs target, days under, the strip), then spend and value: on a phone the
+      // 7-day ROAS is on screen without scrolling the table
+      return '<tr class="bf-st-row' + (st.mixed ? ' bf-st-mixed' : '') + (st.flag ? ' bf-st-held' : '') + '" data-store="' + st.store + '"><td>' + name + '</td><td>' + roas + '</td><td>' +
+        (st.mixed ? 'none' : x2(st.target)) + '</td><td>' + under + '</td><td>' + strip(st) + '</td><td>' + m$(st.spend) + '</td><td>' + m$(st.value) + '</td></tr>';
+    };
+    const t = sum.total, age = storeAge(sum), upd = torontoTime(age && age.pulledAt), gaps = sum.stores.some(st => st.gaps.length);
+    const sub = join([(sum.n === 1 ? 'Last day' : 'Last ' + sum.n + ' days') + ', ' + drange(sum.from, sum.to), 'Google + Meta together', upd ? 'updated ' + upd + ' Toronto time' : '']);
+    const sw = (cls, label) => '<span><i class="bf-sd ' + cls + '"></i>' + label + '</span>';
+    const legend = sw('over', 'At or over target') + sw('under', 'Under target') + (prov ? sw('provisional', 'Still coming in') : '') + sw('none', 'No target') + (gaps ? sw('gap', 'No data') : '');
+    // D4: say so when the tab is not being updated (the pull time when that is what aged, else the newest day); never
+    // once the sale is over
+    const since = !saleOver() && age && age.stale ? (age.oldPull && upd ? upd + ' Toronto time' : dshort(sum.to)) : '';
+    const warn = since ? '<div class="bf-st-stale">Not updated since ' + since + '. The newest day here is ' + dshort(sum.to) + ', so these store figures may be out of date.</div>' : '';
+    const foot = '<div>' + STORE_FOOT_BASIS + '</div>' + (prov ? '<div>' + storeFootProv(prov) + (sum.watches.length ? STORE_FOOT_WATCH : '') + '</div>' : '') + '<div>' + STORE_FOOT_ADDS + '</div>';
+    return '<div id="bf-stores"><div class="card bf-card bf-st"><div class="cardhead"><div><h2>Store pacing</h2><div class="sub">' + sub + '</div></div>' +
+      '<div class="legend">' + legend + '</div></div>' + warn +
+      '<div class="bf-tw" id="bf-stores-tw" tabindex="0" role="region" aria-label="Store pacing table, scrolls sideways"><table class="bf-table bf-st-table"><thead><tr><th>Store</th><th>7-day ROAS</th><th>Target</th><th>Days under target</th><th>Day by day, ' + drange(sum.from, sum.to) + '</th><th>Spend</th><th>Value</th></tr></thead><tbody>' +
+      sum.stores.map(row).join('') +
+      '<tr class="bf-st-total"><td>All stores</td><td>' + x2(t.roas) + '</td><td></td><td></td><td></td><td>' + m$(t.spend) + '</td><td>' + m$(t.value) + '</td></tr>' +
+      '</tbody></table></div></div><div class="bf-note bf-st-foot">' + foot + '</div></div>';
   }
 
   // ---- band 1: budget + pacing
@@ -843,7 +980,7 @@
     const w = S.window, T = targets(), wt = C.windowTotals(S.rows, w.from, w.to);
     S.totals = wt;
     const tiles = [
-      tile('google', 'Google ROAS', x(wt.google.roas), join([vsTarget(wt.google.roas, T && T.google_roas), 'conversion time', srcNote(wt.google, w.to), staleNote(['google'])])),
+      tile('google', 'Google ROAS', x(wt.google.roas), join([vsTarget(wt.google.roas, T && T.google_roas), 'by purchase date', srcNote(wt.google, w.to), staleNote(['google'])])),
       tile('meta', 'Meta ROAS', x(wt.meta.roas), join([vsTarget(wt.meta.roas, T && T.meta_roas), 'Meta\'s own figures', srcNote(wt.meta, w.to), staleNote(['meta'])])),
       tile('mer', 'Global MER', x(wt.mer.value), join([vsTarget(wt.mer.value, T && T.mer), 'store sales ÷ ad spend', merNote(wt, w.to), staleNote(SOURCES)])),
       saleTile(),
@@ -1013,9 +1150,9 @@
       ft('Store revenue lands at', k$(f.storeRevenue.point), join(['whole sale to ' + dshort(cfg.saleEnd), fin(f.storeRevenue.p10) ? 'likely range ' + k$(f.storeRevenue.p10) + ' to ' + k$(f.storeRevenue.p90) : '', basis, staleNote(SOURCES)])) +
       ft('Sale MER lands at', x(f.saleMer.point), join([fin(f.saleMer.p10) ? 'likely range ' + x(f.saleMer.p10) + ' to ' + x(f.saleMer.p90) : '', T ? 'target ' + x(T.mer) : '', basis, staleNote(SOURCES)])) +
       ft('Daily spend that would still meet the MER target', f.spendCeiling == null ? '-' : m$(f.spendCeiling) + '/day', join(['at the current store sales pace', nowDay == null ? '' : 'now ' + m$(nowDay) + '/day', basis, staleNote(SOURCES)])) +
-      ft('Google-reported revenue lands at', k$(f.platformRevenue.google), join(['Google\'s own count, by conversion time', basis, staleNote(['google'])])) +
+      ft('Google-reported revenue lands at', k$(f.platformRevenue.google), join(['Google\'s own count, by purchase date', basis, staleNote(['google'])])) +
       ft('Meta-reported revenue lands at', k$(f.platformRevenue.meta), join(['Meta\'s own count (7-day click / 1-day view)', basis, staleNote(['meta'])])) +
-      '</div><div class="bf-note">Google and Meta both count some of the same orders, so their revenue figures are never added together. Store revenue is the one total.</div>';
+      '</div><div class="bf-note">Google and Meta both count some of the same orders, so outside the Store pacing card their revenue figures are never added together. Store revenue is the one total.</div>';
   }
 
   const api = {

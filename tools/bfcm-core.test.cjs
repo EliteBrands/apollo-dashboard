@@ -486,3 +486,348 @@ test('final fix M2: torontoDate reads formatToParts, whatever shape format() ret
     assert.equal(C.torontoDate(new Date('2027-01-01T04:59:00Z')), '2026-12-31');   // year turns in Toronto at 05:00Z
   } finally { Intl.DateTimeFormat = Real; }
 });
+
+// ---------------------------------------------------------------- v4.1 BFCM Store Daily (store pacing card)
+const SH = C.STORE_HEADERS;
+// one store-day as {header name: cell}; extra overrides any cell by its header name
+function srow(date, store, spend, value, extra) {
+  const mixed = store === 'Mixed';
+  return Object.assign({
+    Date: date, Store: store, 'Google Spend': (spend * 0.7).toFixed(2), 'Google Value': (value * 0.7).toFixed(2), 'Google Purchases': 2,
+    'Meta Spend': (spend * 0.3).toFixed(2), 'Meta Value': (value * 0.3).toFixed(2), 'Meta Purchases': 1,
+    'Total Spend': spend.toFixed(2), 'Total Value': value.toFixed(2), ROAS: spend ? (value / spend).toFixed(2) : '',
+    'Target ROAS': mixed ? '' : '10.00', 'Under Target': mixed ? '' : (spend && value / spend < 10 ? 'TRUE' : 'FALSE'),
+    'Days Under In A Row': mixed ? '' : '0', Flag: '', 'Pulled At': FRESH,
+  }, extra || {});
+}
+const storeCsv = (rowsIn, headers) => [(headers || SH).map(q).join(',')].concat(rowsIn.map(o => (headers || SH).map(n => q(o[n])).join(','))).join('\n');
+const parseStore = (rowsIn, headers) => C.parseStoreDaily(storeCsv(rowsIn, headers), parseCSV);
+// 10 days (21..30 Oct) x 4 stores: USA 700 @ 15x, CAN 250 @ 11x then the last 3 days @ 9x (streak 3, flagged), AUS 90 @ 8x
+// on even days and 10x on odd days, Mixed 100 @ 6x
+function tenDays() {
+  const out = [];
+  for (const d of range('2026-10-21', '2026-10-30')) {
+    const late = d >= '2026-10-28', odd = +d.slice(8) % 2 === 1;
+    out.push(srow(d, 'USA', 700, 10500));
+    out.push(srow(d, 'CAN', 250, late ? 2250 : 2750, late ? { 'Days Under In A Row': String(+d.slice(8) - 27), Flag: d === '2026-10-30' ? 'HOLD SCALING' : '' } : {}));
+    out.push(srow(d, 'AUS', 90, odd ? 900 : 720, { 'Days Under In A Row': odd ? '0' : '1' }));
+    out.push(srow(d, 'Mixed', 100, 600));
+  }
+  return out;
+}
+
+test('STORE_HEADERS is the 16-column A:P contract; STORES is the card order', () => {
+  assert.deepEqual(SH, ['Date', 'Store', 'Google Spend', 'Google Value', 'Google Purchases', 'Meta Spend', 'Meta Value', 'Meta Purchases',
+    'Total Spend', 'Total Value', 'ROAS', 'Target ROAS', 'Under Target', 'Days Under In A Row', 'Flag', 'Pulled At']);
+  assert.equal(SH.length, 16);
+  assert.deepEqual(C.STORES, ['USA', 'CAN', 'AUS', 'Mixed']);
+  assert.equal(C.HOLD_FLAG, 'HOLD SCALING');
+});
+
+test('STORE_HEADERS equals the store writer lib header list (dev-time cross-check, skipped until the writer exists)', t => {
+  const dir = path.join(__dirname, '../../../clients/apollo-scooters/scripts/lib');
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /store/i.test(f) && /\.cjs$/.test(f) && !/\.test\.cjs$/.test(f)) : [];
+  let found = null;
+  for (const f of files) {
+    let lib = null;
+    try { lib = require(path.join(dir, f)); } catch (e) { continue; }
+    for (const v of Object.values(lib || {})) if (Array.isArray(v) && v[0] === 'Date' && v[1] === 'Store') found = v;
+  }
+  if (!found) return t.skip('store writer lib not present yet (or it exports no Date, Store, ... header list)');
+  assert.deepEqual(SH, found);
+});
+
+test('parseStoreDaily: reads by header name, so reordered columns and an extra column give the same rows', () => {
+  const base = parseStore(tenDays());
+  assert.equal(base.error, null);
+  assert.equal(base.rows.length, 40);
+  const shuffled = SH.slice().reverse();
+  shuffled.splice(5, 0, 'Notes');
+  const moved = parseStore(tenDays().map(o => Object.assign({ Notes: 'checked, ok' }, o)), shuffled);
+  assert.equal(moved.error, null);
+  assert.deepEqual(moved.rows, base.rows);
+  // header cells are matched without regard to case or extra spaces
+  const loose = SH.map(h => '  ' + h.toUpperCase().replace(/ /g, '  ') + ' ');
+  const lr = C.parseStoreDaily(storeCsv([]).replace(/^.*$/m, loose.map(q).join(',')) + '\n' + storeCsv(tenDays()).split('\n').slice(1).join('\n'), parseCSV);
+  assert.equal(lr.error, null);
+  assert.deepEqual(lr.rows, base.rows);
+  // sorted by date, then USA, CAN, AUS, Mixed
+  assert.deepEqual(base.rows.slice(0, 4).map(r => r.date + ' ' + r.store), ['2026-10-21 USA', '2026-10-21 CAN', '2026-10-21 AUS', '2026-10-21 Mixed']);
+  assert.deepEqual(base.rows[0].google, { spend: 490, value: 7350, purchases: 2 });
+  assert.equal(base.rows[0].pulledAt, FRESH);
+});
+
+test('parseStoreDaily: a missing tab, an empty tab, a bad header or a cut answer fail soft (no rows, an error, never a throw)', () => {
+  const fails = (text, why, pc) => {
+    let r;
+    assert.doesNotThrow(() => { r = C.parseStoreDaily(text, pc === undefined ? parseCSV : pc); }, why);
+    assert.deepEqual(r.rows, [], why);
+    assert.ok(typeof r.error === 'string' && r.error.length > 0, why);
+  };
+  // gviz answers a tab that does not exist with the FIRST sheet: the weekly Sheet1 header must never be read as store rows
+  fails('"Week","Date Range","ALL Spend","ALL Revenue"\n"1","05/28/2025 - 06/03/2025","100","500"\n', 'missing tab (gviz falls back to Sheet1)');
+  fails('', 'empty answer'); fails('   \n', 'blank answer'); fails(null, 'null'); fails(undefined, 'undefined'); fails(42, 'a number');
+  fails('<html><body>Google error</body></html>', 'an HTML error page');
+  fails(storeCsv(tenDays(), SH.map(h => h === 'Total Value' ? 'Total Revenue' : h)), 'one header renamed');
+  fails(storeCsv(tenDays(), SH.filter(h => h !== 'Flag')), 'one header missing');
+  fails(storeCsv(tenDays(), SH.concat(['Store'])), 'a required header twice');
+  fails(storeCsv(tenDays()) + '\n"2026-10-31","USA","1"', 'a record cut short');
+  fails(storeCsv(tenDays()), 'parseCSV throws', () => { throw new Error('boom'); });
+  fails(storeCsv(tenDays()), 'parseCSV not given', null);
+  // the tab exists with only its header: no rows and no error (the card then says "no data yet" from the empty rows)
+  assert.deepEqual(C.parseStoreDaily(storeCsv([]), parseCSV), { rows: [], error: null });
+  assert.equal(C.storeSummary([], 7), null);
+  assert.equal(C.storeSummary(null), null);
+});
+
+test('parseStoreDaily: ROAS blank on 0 spend; Mixed never has a target; junk rows skipped; names and flags read loosely', () => {
+  const r = parseStore([
+    srow('2026-10-29', 'USA', 0, 0, { ROAS: '5.00' }),                               // no spend: ROAS null whatever the cell says
+    srow('2026-10-29', 'CAN', 200, 1800, { ROAS: '' }),                               // spend but a blank cell: value / spend
+    srow('2026-10-29', 'AUS', 100, 950, { 'Total Spend': '$1,000.00', 'Total Value': '$9,500.00', ROAS: '9.50', 'Under Target': 'true', Flag: ' hold scaling ' }),
+    srow('2026-10-29', 'Mixed', 100, 600, { 'Target ROAS': '9.00', 'Under Target': 'TRUE', 'Days Under In A Row': '4', Flag: 'HOLD SCALING' }),
+    srow('2026-10-29', 'EU', 50, 300),                                                // a store the card does not know
+    srow('Total', 'USA', 50, 300), srow('10/29/2026', 'USA', 50, 300), srow('2026-02-30', 'USA', 50, 300),   // not a real ISO day
+    srow('2026-10-30', ' usa ', 300, 3000), srow('2026-10-30', 'mixed', 10, 0),
+    srow('2026-10-30', 'CAN', 1, 1), srow('2026-10-30', 'CAN', 250, 2500),            // the same store-day twice: the last wins
+  ]);
+  assert.equal(r.error, null);
+  const at = (d, s) => r.rows.find(x => x.date === d && x.store === s);
+  assert.equal(r.rows.length, 7);
+  assert.equal(at('2026-10-29', 'USA').roas, null);
+  assert.equal(at('2026-10-29', 'USA').spend, 0);
+  assert.equal(at('2026-10-29', 'CAN').roas, 9);
+  const aus = at('2026-10-29', 'AUS');
+  assert.equal(aus.spend, 1000); assert.equal(aus.value, 9500); assert.equal(aus.roas, 9.5);
+  assert.equal(aus.under, true); assert.equal(aus.flag, true); assert.equal(aus.target, 10);
+  const mix = at('2026-10-29', 'Mixed');
+  assert.equal(mix.mixed, true);
+  assert.equal(mix.target, null); assert.equal(mix.under, null); assert.equal(mix.streak, null); assert.equal(mix.flag, false);
+  assert.equal(mix.roas, 6);
+  assert.ok(at('2026-10-30', 'USA') && at('2026-10-30', 'Mixed'));
+  assert.equal(at('2026-10-30', 'CAN').spend, 250);
+  assert.ok(!r.rows.some(x => x.store === 'EU'));
+});
+
+test('storeSummary: last 7 complete days per store, totals, days under, streak + flag from the newest day', () => {
+  const s = C.storeSummary(parseStore(tenDays()).rows, 7);
+  assert.equal(s.from, '2026-10-24'); assert.equal(s.to, '2026-10-30'); assert.equal(s.n, 7);
+  assert.deepEqual(s.days, range('2026-10-24', '2026-10-30'));
+  assert.deepEqual(s.stores.map(x => x.store), ['USA', 'CAN', 'AUS', 'Mixed']);
+  const [usa, can, aus, mix] = s.stores;
+  assert.equal(usa.spend, 4900); assert.equal(usa.value, 73500); assert.equal(usa.roas, 15);
+  assert.equal(usa.target, 10); assert.equal(usa.underDays, 0); assert.equal(usa.judgedDays, 7); assert.equal(usa.streak, 0); assert.equal(usa.flag, false);
+  assert.ok(usa.days.every(d => d.state === 'over'));
+  // CAN: 24..27 Oct at 11x, 28..30 Oct at 9x -> 3 under, streak 3, flagged on the newest day
+  assert.equal(can.spend, 1750); assert.equal(can.value, 4 * 2750 + 3 * 2250); assert.ok(Math.abs(can.roas - 17750 / 1750) < 1e-9);
+  assert.equal(can.underDays, 3); assert.equal(can.streak, 3); assert.equal(can.flag, true);
+  assert.deepEqual(can.days.map(d => d.state), ['over', 'over', 'over', 'over', 'under', 'under', 'under']);
+  assert.equal(aus.underDays, 4);   // 24, 26, 28, 30 Oct (even days at 8x)
+  assert.equal(aus.streak, 1);      // the sheet's own count on the newest day (30 Oct) is used as written
+  assert.equal(aus.flag, false);
+  // Mixed: no target, no days judged, no streak, never flagged
+  assert.equal(mix.target, null); assert.equal(mix.underDays, null); assert.equal(mix.judgedDays, null);
+  assert.equal(mix.streak, null); assert.equal(mix.flag, false);
+  assert.ok(mix.days.every(d => d.state === 'none'));
+  assert.equal(mix.spend, 700); assert.equal(mix.roas, 6);
+  // all stores, Mixed included
+  assert.equal(s.total.spend, 4900 + 1750 + 630 + 700);
+  assert.equal(s.total.value, 73500 + 17750 + (4 * 720 + 3 * 900) + 4200);
+  assert.ok(Math.abs(s.total.roas - s.total.value / s.total.spend) < 1e-9);
+  assert.deepEqual(s.holds, ['CAN']);
+  assert.equal(s.pulledAt, FRESH);
+  // the window follows nDays
+  const s3 = C.storeSummary(parseStore(tenDays()).rows, 3);
+  assert.equal(s3.from, '2026-10-28'); assert.equal(s3.n, 3); assert.equal(s3.stores[1].underDays, 3);
+  assert.equal(C.storeSummary(parseStore(tenDays()).rows).n, 7);   // default 7
+});
+
+test('storeSummary: a flag on an older day is not the newest day\'s flag; the newest day decides', () => {
+  const rowsIn = tenDays().map(o => o.Store === 'CAN' && o.Date === '2026-10-30' ? srow('2026-10-30', 'CAN', 250, 2750) : o);
+  const s = C.storeSummary(parseStore(rowsIn).rows, 7);
+  assert.equal(s.stores[1].flag, false);
+  assert.equal(s.stores[1].streak, 0);
+  assert.deepEqual(s.holds, []);
+});
+
+test('storeSummary: a missing day makes that store total (and the all-store total) null, never a partial sum', () => {
+  const rowsIn = tenDays().filter(o => !(o.Store === 'AUS' && o.Date === '2026-10-27'));
+  const s = C.storeSummary(parseStore(rowsIn).rows, 7);
+  const aus = s.stores[2];
+  assert.equal(aus.spend, null); assert.equal(aus.value, null); assert.equal(aus.roas, null);
+  assert.deepEqual(aus.gaps, ['2026-10-27']);
+  assert.equal(aus.days[3].state, 'gap');
+  assert.equal(s.total.spend, null); assert.equal(s.total.roas, null);
+  assert.deepEqual(s.total.gaps, ['2026-10-27']);
+  assert.equal(s.stores[0].spend, 4900);   // the other stores still add up
+  // a store missing on the newest day: its flag and streak come from its own newest row, and the day is a gap
+  const late = C.storeSummary(parseStore(tenDays().filter(o => !(o.Store === 'CAN' && o.Date === '2026-10-30'))).rows, 7);
+  assert.equal(late.stores[1].latest, '2026-10-29'); assert.equal(late.stores[1].streak, 2); assert.equal(late.stores[1].flag, false);
+  assert.deepEqual(late.stores[1].gaps, ['2026-10-30']);
+});
+
+test('storeSummary: blank streak and Under Target cells fall back to the figures; a 0-spend day is not judged', () => {
+  const blank = tenDays().map(o => Object.assign({}, o, o.Store === 'Mixed' ? {} : { 'Under Target': '', 'Days Under In A Row': '', Flag: '' }));
+  const s = C.storeSummary(parseStore(blank).rows, 7);
+  assert.equal(s.stores[1].streak, 3);        // counted back: 30, 29, 28 Oct under (9x < 10x), 27 Oct not
+  assert.equal(s.stores[1].underDays, 3);
+  assert.equal(s.stores[1].flag, false);      // the flag is the sheet's call (Maria's rule is applied by the writer)
+  assert.equal(s.stores[0].streak, 0);
+  // a whole window with no spend: ROAS null, nothing judged
+  const zero = range('2026-10-24', '2026-10-30').map(d => srow(d, 'AUS', 0, 0, { 'Under Target': '' }));
+  const z = C.storeSummary(parseStore(zero).rows, 7).stores[2];
+  assert.equal(z.spend, 0); assert.equal(z.roas, null); assert.equal(z.judgedDays, 0); assert.equal(z.underDays, 0);
+  assert.ok(z.days.every(d => d.state === 'none' && d.roas === null));
+});
+
+test('storeSummary: fewer days than N clip the window to the first day of the tab', () => {
+  const s = C.storeSummary(parseStore(tenDays().filter(o => o.Date >= '2026-10-29')).rows, 7);
+  assert.equal(s.from, '2026-10-29'); assert.equal(s.to, '2026-10-30'); assert.equal(s.n, 2);
+  assert.equal(s.stores[0].spend, 1400); assert.deepEqual(s.stores[0].gaps, []);
+});
+
+// ---- check-deep fixes (v4.1): PROVISIONAL days (D1), rows on or after Toronto today (D8), staleness (D4)
+// Contract change: the newest 2 complete days are PROVISIONAL (Google keeps adding sales for ~2 days). On those USA / CAN /
+// AUS rows Under Target = PROVISIONAL and Days Under In A Row + Flag are carried from the last settled day; Mixed unchanged.
+// provDays: 21..30 Oct, 29 + 30 Oct provisional. CAN under from 26 Oct (streak 1, 2, 3 + flag on 28 Oct, carried to 29 + 30);
+// AUS under on 28 Oct only (streak 1, carried); USA always over; Mixed 6x.
+function provDays(extra) {
+  const out = [], P = (streak, flag) => ({ 'Under Target': 'PROVISIONAL', 'Days Under In A Row': String(streak), Flag: flag ? 'HOLD SCALING' : '' });
+  for (const d of range('2026-10-21', '2026-10-30')) {
+    const prov = d >= '2026-10-29', day = +d.slice(8), canUnder = day >= 26;
+    out.push(srow(d, 'USA', 700, 10500, Object.assign(prov ? P(0) : {}, extra)));
+    out.push(srow(d, 'CAN', 250, canUnder ? 2250 : 2750, Object.assign(prov ? P(3, true) : canUnder ? { 'Days Under In A Row': String(day - 25), Flag: day >= 28 ? 'HOLD SCALING' : '' } : {}, extra)));
+    out.push(srow(d, 'AUS', 90, day === 28 || prov ? 720 : 900, Object.assign(prov ? P(1) : day === 28 ? { 'Days Under In A Row': '1' } : {}, extra)));
+    out.push(srow(d, 'Mixed', 100, 600, extra && extra['Pulled At'] ? { 'Pulled At': extra['Pulled At'] } : {}));
+  }
+  return out;
+}
+
+test('D1 parseStoreDaily: Under Target PROVISIONAL is a provisional day (not under, not over); streak and flag kept as carried', () => {
+  const r = parseStore(provDays()).rows, at = (d, s) => r.find(x => x.date === d && x.store === s);
+  const can = at('2026-10-30', 'CAN');
+  assert.equal(can.provisional, true); assert.equal(can.under, null); assert.equal(can.streak, 3); assert.equal(can.flag, true);
+  assert.equal(at('2026-10-28', 'CAN').provisional, false); assert.equal(at('2026-10-28', 'CAN').under, true);
+  assert.equal(at('2026-10-30', 'Mixed').provisional, false);   // Mixed rows are unchanged by the contract
+  const lower = parseStore([srow('2026-10-30', 'USA', 700, 10500, { 'Under Target': ' provisional ' })]).rows[0];
+  assert.equal(lower.provisional, true); assert.equal(lower.under, null);
+});
+
+test('D1 storeSummary: provisional days have their own state, count in the 7-day totals, never count as under or judged', () => {
+  const s = C.storeSummary(parseStore(provDays()).rows, 7);
+  assert.deepEqual(s.provisional, ['2026-10-29', '2026-10-30']);
+  const [usa, can, aus, mix] = s.stores;
+  assert.deepEqual(usa.days.map(d => d.state), ['over', 'over', 'over', 'over', 'over', 'provisional', 'provisional']);
+  assert.equal(usa.judgedDays, 5); assert.equal(usa.underDays, 0); assert.equal(usa.streak, 0); assert.equal(usa.flag, false);
+  assert.equal(usa.spend, 4900); assert.equal(usa.value, 73500);   // the provisional days are in the totals
+  assert.deepEqual(can.days.map(d => d.state), ['over', 'over', 'under', 'under', 'under', 'provisional', 'provisional']);
+  assert.equal(can.underDays, 3); assert.equal(can.judgedDays, 5); assert.equal(can.streak, 3); assert.equal(can.flag, true);
+  assert.equal(can.spend, 1750); assert.equal(can.value, 2 * 2750 + 5 * 2250);
+  assert.equal(aus.underDays, 1); assert.equal(aus.streak, 1); assert.equal(aus.flag, false);
+  assert.equal(aus.value, 4 * 900 + 3 * 720);
+  // Mixed: no target, but its newest 2 days are still coming in like every store's
+  assert.deepEqual(mix.days.map(d => d.state), ['none', 'none', 'none', 'none', 'none', 'provisional', 'provisional']);
+  assert.equal(mix.underDays, null); assert.equal(mix.flag, false);
+  assert.deepEqual(s.holds, ['CAN']);
+  // no provisional rows (a sheet from before the contract change): nothing is provisional
+  assert.deepEqual(C.storeSummary(parseStore(tenDays()).rows, 7).provisional, []);
+});
+
+test('D1 storeSummary: with blank streak cells the count starts at the newest SETTLED day, never a provisional one', () => {
+  const blank = provDays().map(o => o.Store === 'Mixed' ? o : Object.assign({}, o, { 'Days Under In A Row': '', Flag: '' }));
+  const s = C.storeSummary(parseStore(blank).rows, 7);
+  assert.equal(s.stores[1].streak, 3);   // 28, 27, 26 Oct
+  assert.equal(s.stores[2].streak, 1);   // 28 Oct
+  assert.equal(s.stores[0].streak, 0);
+});
+
+test('D8 storeSummary: rows dated on or after Toronto today are ignored (a hand-typed future row never blanks the totals)', () => {
+  const clean = C.storeSummary(parseStore(provDays()).rows, 7, '2026-10-31');
+  const fut = provDays().concat([srow('2026-11-05', 'USA', 50, 300), srow('2026-10-31', 'CAN', 50, 300)]);
+  assert.deepEqual(C.storeSummary(parseStore(fut).rows, 7, '2026-10-31'), clean);
+  assert.equal(clean.to, '2026-10-30'); assert.equal(clean.stores[0].spend, 4900);
+  assert.equal(C.storeSummary(parseStore([srow('2026-10-31', 'USA', 1, 1)]).rows, 7, '2026-10-31'), null);   // nothing before today
+  assert.equal(C.storeSummary(parseStore(fut).rows, 7).to, '2026-11-05');   // why the view passes today: without it the window moves
+});
+
+test('D4 storeStaleness: newest day older than Toronto today minus 2, or the newest pull over 30 h old', () => {
+  const sum = C.storeSummary(parseStore(provDays({ 'Pulled At': '2026-10-31T10:00:00.000Z' })).rows, 7);
+  assert.equal(sum.pulledAt, '2026-10-31T10:00:00.000Z');
+  const st = (today, now) => C.storeStaleness(sum, today, new Date(now));
+  assert.deepEqual(st('2026-10-31', '2026-10-31T20:00:00.000Z'), { stale: false, oldDay: false, oldPull: false, newest: '2026-10-30', pulledAt: '2026-10-31T10:00:00.000Z' });
+  assert.equal(st('2026-11-01', '2026-11-01T16:00:00.000Z').stale, false);   // exactly 30 h, newest day = today - 2: still fine
+  const pull = st('2026-11-01', '2026-11-01T16:00:01.000Z');
+  assert.equal(pull.stale, true); assert.equal(pull.oldPull, true); assert.equal(pull.oldDay, false);
+  const day = st('2026-11-02', '2026-10-31T20:00:00.000Z');
+  assert.equal(day.stale, true); assert.equal(day.oldDay, true); assert.equal(day.oldPull, false);
+  const noPull = C.storeSummary(parseStore(provDays({ 'Pulled At': '' })).rows, 7);
+  assert.equal(C.storeStaleness(noPull, '2026-10-31', new Date('2026-10-31T12:00:00Z')).stale, true);   // unknown age is not fresh
+  assert.equal(C.storeStaleness(null, '2026-10-31', new Date()), null);
+});
+
+// ---- check-deep pass 2 (v4.1): settled-only verdict (P1), WATCH (P2), sale-end staleness (P8), a future Pulled At (P10)
+test('P1 storeSummary: settled totals and ROAS use the settled days only (the verdict); the 7-day totals keep every day', () => {
+  const s = C.storeSummary(parseStore(provDays()).rows, 7);
+  const [usa, can, aus, mix] = s.stores;
+  assert.equal(usa.settledDays, 5); assert.equal(usa.settledSpend, 3500); assert.equal(usa.settledValue, 52500); assert.equal(usa.settledRoas, 15);
+  assert.equal(can.settledSpend, 1250); assert.equal(can.settledValue, 2 * 2750 + 3 * 2250); assert.ok(Math.abs(can.settledRoas - 9.8) < 1e-9);
+  assert.equal(aus.settledValue, 4 * 900 + 720); assert.ok(Math.abs(aus.settledRoas - 9.6) < 1e-9);
+  assert.equal(mix.settledDays, 5); assert.equal(mix.settledRoas, 6);
+  assert.equal(can.spend, 1750);   // the 7-day total still has every day
+  // a store over target on its settled days whose 2 newest (still filling) days read low: the 7-day total dips under target,
+  // the settled verdict stays over (the provisional days read 2% to 7% low and must never turn a store red)
+  const dip = provDays().map(o => o.Store !== 'USA' ? o : srow(o.Date, 'USA', 700, o.Date >= '2026-10-29' ? 5600 : 7140, o.Date >= '2026-10-29' ? { 'Under Target': 'PROVISIONAL' } : {}));
+  const u = C.storeSummary(parseStore(dip).rows, 7).stores[0];
+  assert.ok(u.roas < 10 && Math.abs(u.settledRoas - 10.2) < 1e-9, u.roas + ' / ' + u.settledRoas);
+  // no provisional days: settled = the whole window
+  const t = C.storeSummary(parseStore(tenDays()).rows, 7).stores[1];
+  assert.equal(t.settledDays, 7); assert.equal(t.settledSpend, t.spend); assert.equal(t.settledRoas, t.roas);
+  // a settled day missing: settled totals null (never a partial sum), like the 7-day totals
+  const gap = C.storeSummary(parseStore(provDays().filter(o => !(o.Store === 'CAN' && o.Date === '2026-10-26'))).rows, 7).stores[1];
+  assert.equal(gap.settledSpend, null); assert.equal(gap.settledRoas, null);
+});
+
+test('P2 storeSummary: WATCH = no flag, and the settled streak plus the provisional days under target in a row reach 3', () => {
+  const s = C.storeSummary(parseStore(provDays()).rows, 7);
+  // AUS: 1 settled day under (28 Oct) + both provisional days at 8x (under 10x) = 3 days in a row counting the 2 still coming in
+  assert.deepEqual(s.stores[2].watch, { n: 3, prov: 2 });
+  assert.equal(s.stores[1].watch, null);   // CAN is already held: never both
+  assert.equal(s.stores[0].watch, null);   // USA provisional days over target
+  assert.equal(s.stores[3].watch, null);   // Mixed has no target
+  const ausWith = (d29, d30, streak) => {
+    const rowsIn = provDays().map(o => {
+      if (o.Store !== 'AUS') return o;
+      if (o.Date === '2026-10-29') return srow(o.Date, 'AUS', 90, d29, { 'Under Target': 'PROVISIONAL', 'Days Under In A Row': String(streak) });
+      if (o.Date === '2026-10-30') return srow(o.Date, 'AUS', d30 === 0 ? 0 : 90, d30, { 'Under Target': 'PROVISIONAL', 'Days Under In A Row': String(streak) });
+      if (o.Date === '2026-10-28') return srow(o.Date, 'AUS', 90, streak ? 720 : 900, { 'Days Under In A Row': String(streak) });
+      return o;
+    });
+    return C.storeSummary(parseStore(rowsIn).rows, 7).stores[2].watch;
+  };
+  assert.equal(ausWith(720, 900, 1), null);    // the newest day is over target: the run ends
+  assert.equal(ausWith(900, 720, 1), null);    // only the newest day under: 1 in a row
+  assert.equal(ausWith(720, 720, 0), null);    // 2 provisional days under and no settled streak: 2
+  assert.equal(ausWith(720, 0, 1), null);      // no spend on the newest day: not under
+  assert.deepEqual(ausWith(720, 720, 2), { n: 4, prov: 2 });
+});
+
+test('P8 storeStaleness: the newest day is compared with the earlier of Toronto today minus 2 and the sale end', () => {
+  const dec = range('2026-11-30', '2026-12-06').map(d => srow(d, 'USA', 700, 10500, { 'Pulled At': '2026-12-10T09:00:00.000Z' }));
+  const sum = C.storeSummary(parseStore(dec).rows, 7);
+  const now = new Date('2026-12-10T17:00:00.000Z');
+  assert.equal(C.storeStaleness(sum, '2026-12-10', now, 30, '2026-12-06').stale, false);   // the writer stops at the sale end
+  assert.equal(C.storeStaleness(sum, '2026-12-10', now).oldDay, true);                      // without the sale end it would warn
+  const short = C.storeSummary(parseStore(dec.filter(o => o.Date <= '2026-12-05')).rows, 7);
+  assert.equal(C.storeStaleness(short, '2026-12-10', now, 30, '2026-12-06').oldDay, true);   // a day short of the sale end still warns
+});
+
+test('P10 storeStaleness: a Pulled At later than now is ignored (it can never make the tab look fresh)', () => {
+  const mixedPulls = provDays({ 'Pulled At': '2026-10-31T10:00:00.000Z' }).map(o => o.Store === 'CAN' ? Object.assign({}, o, { 'Pulled At': '2027-01-01T00:00:00.000Z' }) : o);
+  const sum = C.storeSummary(parseStore(mixedPulls).rows, 7);
+  const st = C.storeStaleness(sum, '2026-10-31', new Date('2026-10-31T20:00:00.000Z'));
+  assert.equal(st.pulledAt, '2026-10-31T10:00:00.000Z'); assert.equal(st.stale, false);
+  assert.equal(C.storeStaleness(sum, '2026-11-01', new Date('2026-11-01T17:00:00.000Z')).stale, true);   // 31 h after the real pull
+  const allFuture = C.storeSummary(parseStore(provDays({ 'Pulled At': '2027-01-01T00:00:00.000Z' })).rows, 7);
+  const f = C.storeStaleness(allFuture, '2026-10-31', new Date('2026-10-31T20:00:00.000Z'));
+  assert.equal(f.pulledAt, null); assert.equal(f.oldPull, true); assert.equal(f.stale, true);
+});

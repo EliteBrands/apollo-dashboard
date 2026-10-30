@@ -109,7 +109,7 @@ function pageParts(pageFile) {
 // BFCM fixtures (mutable per boot: a test can swap a tab's text between refreshes)
 function loadBfcmFixtures(dir) {
   const rd = f => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (e) { return null; } };
-  return { daily: rd('bfcm-daily.csv'), config: rd('bfcm-config.csv'), log: rd('bfcm-log.csv') };
+  return { daily: rd('bfcm-daily.csv'), config: rd('bfcm-config.csv'), log: rd('bfcm-log.csv'), store: rd('bfcm-store-daily.csv') };
 }
 const BFX = loadBfcmFixtures(BFCM_DIR);
 
@@ -200,11 +200,15 @@ function bootPage(csvText, metaCsvText, merCsvText, opts) {
       // BFCM tabs first, routed on the exact tab name (the Log URL contains the Config URL as a substring)
       const tab = sheetOf(u);
       const body = tab === 'BFCM Daily' ? bf.daily
+        : tab === 'BFCM Store Daily' ? bf.store
         : tab === 'BFCM Config Log' ? bf.log
         : tab === 'BFCM Config' ? bf.config
         : null;
       if (tab && /^BFCM /.test(tab)) {
         if (body === 'NETWORK-ERROR') return Promise.reject(new TypeError('Failed to fetch'));
+        if (body === 'SLOW') return new Promise(() => {});   // a fetch that never answers (v4.1 D9)
+        if (body && typeof body === 'object' && body.delayMs && opts.clock)   // an answer that lands late (v4.1 P9)
+          return new Promise(res => opts.clock.setTimeout(() => res({ ok: true, status: 200, text: () => Promise.resolve(body.text) }), body.delayMs));
         return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(body == null ? '<html>no bfcm fixture</html>' : body) });
       }
       return Promise.resolve({ ok: true, text: () => Promise.resolve(
@@ -248,18 +252,18 @@ async function main() {
   check('page script passes node --check', syntaxOK);
   {
     // v4: the page loads bfcm-core.js + bfcm-view.js + bfcm-save.js (cache-busted, all three on ONE ?v= value) BEFORE
-    // the inline script; check-deep L15: bumped together to ?v=4.0.1, with the "bump all three together" comment above;
+    // the inline script; check-deep L15: bumped together (now ?v=4.1.0, v4.1 store pacing), with the "bump all three together" comment above;
     // pass 2 L7: the comment also says mount() and CHANNELS.bfcm stay backward-compatible within one push
     const parts = pageParts(PAGE);
-    check('page loads bfcm-core.js, bfcm-view.js and bfcm-save.js (?v=4.0.1, one unit, with the bump + backward-compatible comment) before the inline script',
-      /<!-- [^>]*bump all three together on ANY bfcm-\*\.js change[^>]*keep mount\(\) and CHANNELS\.bfcm backward-compatible within one push \(an old cached index\.html can run new JS for ~10 min\)[^>]*-->\s*<script src="bfcm-core\.js\?v=4\.0\.1"><\/script>\s*<script src="bfcm-view\.js\?v=4\.0\.1"><\/script>\s*<script src="bfcm-save\.js\?v=4\.0\.1"><\/script>\s*<script>/.test(html) && parts.srcs.join() === 'bfcm-core.js,bfcm-view.js,bfcm-save.js');
+    check('page loads bfcm-core.js, bfcm-view.js and bfcm-save.js (?v=4.1.0, one unit, with the bump + backward-compatible comment) before the inline script',
+      /<!-- [^>]*bump all three together on ANY bfcm-\*\.js change[^>]*keep mount\(\) and CHANNELS\.bfcm backward-compatible within one push \(an old cached index\.html can run new JS for ~10 min\)[^>]*-->\s*<script src="bfcm-core\.js\?v=4\.1\.0"><\/script>\s*<script src="bfcm-view\.js\?v=4\.1\.0"><\/script>\s*<script src="bfcm-save\.js\?v=4\.1\.0"><\/script>\s*<script>/.test(html) && parts.srcs.join() === 'bfcm-core.js,bfcm-view.js,bfcm-save.js');
     for (const f of ['bfcm-core.js', 'bfcm-view.js', 'bfcm-save.js']) {
       let ok = true;
       try { execFileSync(process.execPath, ['--check', path.join(parts.dir, f)], { stdio: 'pipe' }); } catch (e) { ok = false; }
       check(f + ' passes node --check', ok);
     }
-    check('version marker line 2 is v4.0.1 (pass 2 L7)', html.split(/\r?\n/)[1] === '<!-- apollo-dashboard v4.0.1 -->');
-    check('footer shows v4.0.1 (pass 2 L7)', /<footer>[\s\S]*v4\.0\.1[\s\S]*<\/footer>/.test(html) && !/<footer>[\s\S]*v4\.0\.0[\s\S]*<\/footer>/.test(html));
+    check('version marker line 2 is v4.1.0 (pass 2 L7)', html.split(/\r?\n/)[1] === '<!-- apollo-dashboard v4.1.0 -->');
+    check('footer shows v4.1.0 (pass 2 L7)', /<footer>[\s\S]*v4\.1\.0[\s\S]*<\/footer>/.test(html) && !/<footer>[\s\S]*v4\.0\.[01][\s\S]*<\/footer>/.test(html));
   }
 
   const sheetId = (code.match(/SHEET_ID\s*=\s*'([^']+)'/) || [])[1];
@@ -818,6 +822,7 @@ async function main() {
     daily: log.filter(u => sheetOf(u) === 'BFCM Daily').length,
     config: log.filter(u => sheetOf(u) === 'BFCM Config').length,
     log: log.filter(u => sheetOf(u) === 'BFCM Config Log').length,
+    store: log.filter(u => sheetOf(u) === 'BFCM Store Daily').length,
   });
   // boot the page and set every BFCM switch explicitly in the sandbox (as the mer section does), so the checks below
   // hold whichever way index.html ships them: configWrites only when asked, endpointUrl only when given; then open the view
@@ -865,6 +870,7 @@ async function main() {
       const bfTab = (u, tab) => sheetOf(u) === tab && /\/gviz\/tq\?tqx=out:csv&/.test(u || '') && /[?&]headers=1(&|$)/.test(u || '');
       check('CHANNELS.bfcm CSV URLs pinned to the three BFCM tabs, each with headers=1',
         bfTab(B.dailyCsvUrl, 'BFCM Daily') && bfTab(B.configCsvUrl, 'BFCM Config') && bfTab(B.logCsvUrl, 'BFCM Config Log'), [B.dailyCsvUrl, B.configCsvUrl, B.logCsvUrl].join(' | '));
+      check('v4.1: CHANNELS.bfcm.storeCsvUrl pinned to the BFCM Store Daily tab with headers=1', bfTab(B.storeCsvUrl, 'BFCM Store Daily'), String(B.storeCsvUrl));
       check('the three weekly-view URLs are unchanged (no headers=1)', [csvUrl, TA.CHANNELS.meta.csvUrl, TA.CHANNELS.mer.csvUrl].every(u => !/headers=/.test(u) && /tqx=out:csv&sheet=[^&]+$/.test(u)));
       check('CHANNELS.bfcm subline copy', B.subline === 'Prepared by Elite Brands · BFCM 2026 · All figures CAD · Toronto days', B.subline);
       check('pill #ch-bfcm visibility matches enabled (' + B.enabled + ')', !!t.els['ch-bfcm'] && (on ? t.els['ch-bfcm'].style.display !== 'none' : t.els['ch-bfcm'].style.display === 'none'), `display=${t.els['ch-bfcm'] && t.els['ch-bfcm'].style.display}`);
@@ -892,7 +898,7 @@ async function main() {
       await flush();
       const n = bfUrls(t.fetchLog);
       check('enabled:true: #bfcm deep link opens the BFCM view', TA.channel === 'bfcm' && !!(V && V._state && V._state.mounted), `channel=${TA.channel}`);
-      check('enabled:true: each BFCM tab fetched once on open', n.daily === 1 && n.config === 1 && n.log === 1, JSON.stringify(n));
+      check('enabled:true: each BFCM tab fetched once on open (the store tab too, v4.1)', n.daily === 1 && n.config === 1 && n.log === 1 && n.store === 1, JSON.stringify(n));
       check('enabled:true: pill visible and hint names four views', t.els['ch-bfcm'].style.display !== 'none' && /Four views/.test((t.els.channelhint && t.els.channelhint.textContent) || ''));
     }
 
@@ -909,8 +915,8 @@ async function main() {
       check('weekly #controls hidden in the BFCM view', t.els.controls.style.display === 'none');
       check('subline + footnote switch to the BFCM copy', t.els.subline.textContent === TA.CHANNELS.bfcm.subline && t.els.footnote.textContent === TA.CHANNELS.bfcm.footnote);
       const fn = TA.CHANNELS.bfcm.footnote || '';
-      check('footnote names every basis (conversion time, Meta 7d/1d, Tracked Revenue = Total MER basis, Bank of Canada, Toronto days)',
-        /conversion time/.test(fn) && /7-day click \/ 1-day view/.test(fn) && /Tracked Revenue/.test(fn) && /Total MER/.test(fn) && /Bank of Canada/.test(fn) && /Toronto/.test(fn), fn);
+      check('footnote names every basis (by purchase date, Meta 7d/1d, Tracked Revenue = Total MER basis, Bank of Canada, Toronto days)',
+        /by purchase date/.test(fn) && /7-day click \/ 1-day view/.test(fn) && /Tracked Revenue/.test(fn) && /Total MER/.test(fn) && /Bank of Canada/.test(fn) && /Toronto/.test(fn), fn);
       check('no em-dash anywhere in the view or its chrome', !/—/.test(h + fn + TA.CHANNELS.bfcm.subline));
       check('default window = Sale to date, 13 to 16 Oct', S.window && S.window.preset === 'sale' && S.window.from === '2026-10-13' && S.window.to === '2026-10-16', JSON.stringify(S.window));
       check('Toronto today = 2026-10-17 and the phase strip marks it', S.today === '2026-10-17' && /Today · 17 Oct/.test(h), S.today);
@@ -1187,6 +1193,290 @@ async function main() {
       check('refresh adopts the newer saved value in state (35000)', V._state.cfg.budgets['2026-10'] && V._state.cfg.budgets['2026-10'].total === 35000);
       check('refresh keeps the unsaved budget in its control (45000, 60%)', /data-bf="budget-total"[^>]*value="45000"/.test(h2) && /data-bf="budget-pct"[^>]*value="60"/.test(h2) && /Unsaved/.test(h2));
       check('refresh shows "Newer saved value: <v> by <who>" beside it', /Newer saved value: \$35,000 · Google 70% by Maria/.test(h2), (h2.match(/Newer saved value[^<]*/) || ['(none)'])[0]);
+    }
+
+    // ---- v4.1 store pacing card: the BFCM Store Daily tab (fixture tools/fixtures/bfcm-store-daily.csv, 1..16 Oct; the
+    //      newest 2 days 15 + 16 Oct are PROVISIONAL; CAN 3 settled days under (12..14 Oct), flagged, the flag carried to
+    //      15 + 16 Oct; AUS 1 settled day under and both provisional days under = WATCH). Every expected figure comes from
+    //      an independent read of the fixture (columns found by header name here, never through bfcm-core.js).
+    section('bfcm store pacing (fixture)');
+    check('store fixture present (bfcm-store-daily.csv)', !!BFX.store);
+    if (BFX.store) {
+      const recs = indieRows(BFX.store), hd = recs[0], ci = n => hd.indexOf(n), srows = recs.slice(1);
+      const sv = (d, s, n) => { const r = srows.find(x => x[ci('Date')] === d && x[ci('Store')] === s); return r ? r[ci(n)] : null; };
+      const W = ['2026-10-10', '2026-10-11', '2026-10-12', '2026-10-13', '2026-10-14', '2026-10-15', '2026-10-16'];
+      const sumOver = (days, s, n) => days.reduce((a, d) => a + parseFloat(sv(d, s, n)), 0);
+      const i2 = v => v.toFixed(2) + 'x';
+      const toCsv = rows => rows.map(r => r.map(x => '"' + String(x).replace(/"/g, '""') + '"').join(',')).join('\n') + '\n';
+      const addD = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+      // the card: from its own block up to the date bar that follows it
+      const cardOf = h => { const a = h.indexOf('<div id="bf-stores"'), b = h.indexOf('<div class="bf-datebar"'); return a >= 0 && b > a ? h.slice(a, b) : ''; };
+      // the store wrapper's content in a full paint, and what a store-only patch wrote into it (P9)
+      const storesOf = h => (/<div id="bf-stores-wrap" class="bf-stores-wrap">([\s\S]*?)<\/div><div><div class="bf-datebar"/.exec(h) || ['', ''])[1];
+      const wrapOf = b => (b.t.els['bf-stores-wrap'] && b.t.els['bf-stores-wrap'].innerHTML) || '';
+      const rowOf = (h, s) => (new RegExp('<tr class="bf-st-row[^"]*" data-store="' + s + '">[\\s\\S]*?</tr>').exec(h) || [''])[0];
+      const cellsOf = tr => [...tr.matchAll(/<td>([\s\S]*?)<\/td>/g)].map(m => m[1]);
+      // the page with the store block taken out: what must stay exactly as before whatever the store tab does
+      const rest = h => h.replace(/<div id="bf-stores"[\s\S]*?(?=<div><div class="bf-datebar")/, '');
+      const NONE = '<div id="bf-stores" class="bf-info">Store pacing: no data yet</div>';
+      const FOOT1 = 'Google + Meta in-platform value, both by purchase date. Mixed = campaigns that serve more than one store.';
+      const FOOT2 = 'The newest 2 days are still coming in (Google keeps adding sales for about 2 days), so they never count toward the hold rule and a hold can show up to 2 days late.';
+      const FOOTW = ' WATCH marks a store that would be held if those days stay under target.';
+      const FOOT3 = 'Unlike the rest of this page, this card adds Google and Meta value, as Maria\'s store targets do; an order both platforms claim counts twice, so it runs higher than store sales.';
+      const DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const dl = d => DOW3[new Date(Date.parse(d + 'T00:00:00Z')).getUTCDay()] + ' ' + (+d.slice(8)) + ' ' + MON3[+d.slice(5, 7) - 1];
+      const WORD = { over: 'at or over target', under: 'under target', provisional: 'still coming in', none: 'no target', gap: 'no data' };
+      const cellState = (d, s) => { const u = sv(d, s, 'Under Target'); return u === 'TRUE' ? 'under' : u === 'FALSE' ? 'over' : u === 'PROVISIONAL' ? 'provisional' : 'none'; };
+      const PROV = W.filter(d => ['USA', 'CAN', 'AUS'].some(s => sv(d, s, 'Under Target') === 'PROVISIONAL'));
+      const SETTLED = W.filter(d => !PROV.includes(d));
+      check('store fixture follows the contract change: the newest 2 days (15, 16 Oct) are PROVISIONAL on USA, CAN and AUS', PROV.join() === '2026-10-15,2026-10-16', PROV.join());
+      const base = await bootBfcm({});
+      const h = base.html(), card = cardOf(h);
+      check('store card renders between the phase strip and the date bar, inside its own patchable wrapper', !!card && h.indexOf('class="bf-phase"') < h.indexOf('<div id="bf-stores"') && h.indexOf('<div id="bf-stores"') < h.indexOf('class="bf-datebar"') && storesOf(h).startsWith('<div id="bf-stores">'));
+      check('P6: header "Last 7 days, 10 to 16 Oct" (not "complete") and the Toronto time of the pull',
+        /<h2>Store pacing<\/h2>/.test(card) && /<div class="sub">Last 7 days, 10 to 16 Oct · Google \+ Meta together · updated 17 Oct, 6:00 am Toronto time<\/div>/.test(card), plain(card).slice(0, 200));
+      const order = ['USA', 'CAN', 'AUS', 'Mixed'].map(s => card.indexOf('data-store="' + s + '"'));
+      check('store rows in order United States, Canada, Australia, Mixed, then All stores', order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1])) && card.indexOf('<td>All stores</td>') > order[3], JSON.stringify(order));
+      const LABEL = { USA: 'United States', CAN: 'Canada', AUS: 'Australia', Mixed: 'Mixed' };
+      let allSpend = 0, allValue = 0;
+      // the decision columns come first (7-day ROAS vs target, days under, the strip), then spend and value, so the 7-day
+      // ROAS is on screen at 390 px without scrolling the table
+      check('headers Store, 7-day ROAS, Target, Days under target, "Day by day, 10 to 16 Oct" (oldest left), Spend, Value',
+        card.includes('<thead><tr><th>Store</th><th>7-day ROAS</th><th>Target</th><th>Days under target</th><th>Day by day, 10 to 16 Oct</th><th>Spend</th><th>Value</th></tr></thead>'),
+        (card.match(/<thead>[\s\S]*?<\/thead>/) || [''])[0]);
+      // the cells read back in the logical order name, spend, value, ROAS, target, days under, strip
+      const logical = a => [a[0], a[5], a[6], a[1], a[2], a[3], a[4]];
+      // the expected verdict, sub-label and note of a store (independent of the page code)
+      const expectOf = (s, sh) => {
+        const ro = sumOver(W, s, 'Total Value') / sumOver(W, s, 'Total Spend'), so = sumOver(SETTLED, s, 'Total Value') / sumOver(SETTLED, s, 'Total Spend');
+        const tgt = parseFloat(sh(W[6], s, 'Target ROAS')), over = so >= tgt;
+        const held = sh(W[6], s, 'Flag') === 'HOLD SCALING', streak = parseInt(sh(W[6], s, 'Days Under In A Row'), 10);
+        // WATCH: no flag, and read back from the newest day the provisional days under target (plus the settled streak
+        // when every provisional day is under) reach 3
+        let k = 0, all = true;
+        for (const d of PROV.slice().reverse()) { if (parseFloat(sh(d, s, 'ROAS')) < tgt) k++; else { all = false; break; } }
+        const run = all && k ? k + streak : k, watch = !held && k > 0 && run >= 3;
+        // P1 + P4: colour and words from the settled days; a held store keeps the words
+        const verdict = held ? (over ? 'over target; recent days under' : 'below target') : (over ? 'at or over target' : 'below target');
+        const sub = (PROV.length ? 'settled ' + i2(so) + ', ' : '') + verdict;
+        const note = held ? ' <span class="bf-hold">HOLD SCALING</span><small class="bf-hold-note">Under target ' + streak + ' settled days in a row: hold scaling (Maria\'s rule)</small>'
+          : watch ? ' <span class="bf-watch">WATCH</span><small class="bf-watch-note">Under target ' + run + ' days counting the ' + k + ' still coming in: watch</small>'
+          : streak > 0 ? '<small>Under target ' + streak + ' settled day' + (streak === 1 ? '' : 's') + ' in a row' + (streak < 3 ? ' (hold starts at 3)' : '') + '</small>' : '';
+        return { ro, so, tgt, over, held, watch, sub, note };
+      };
+      for (const s of ['USA', 'CAN', 'AUS', 'Mixed']) {
+        const c = logical(cellsOf(rowOf(card, s))), sp = sumOver(W, s, 'Total Spend'), va = sumOver(W, s, 'Total Value'), ro = va / sp;
+        allSpend += sp; allValue += va;
+        // the states the sheet says, oldest to newest; Mixed has no target, but its newest 2 days are still coming in too
+        const states = W.map(d => s === 'Mixed' ? (PROV.includes(d) ? 'provisional' : 'none') : cellState(d, s));
+        const under = states.filter(x => x === 'under').length, judged = states.filter(x => x === 'under' || x === 'over').length;
+        const aria = 'Day by day, oldest to newest: ' + W.map((d, i) => dl(d) + ' ' + WORD[states[i]]).join(', ');
+        const shown = [...c[6].matchAll(/<i class="bf-sd (\w+)"/g)].map(m => m[1]);
+        check(`store ${s}: 7-day spend, value and ROAS = independent sums of the fixture, provisional days included (${i$(sp)}, ${i$(va)}, ${i2(ro)})`,
+          c.length === 7 && c[0].startsWith(LABEL[s]) && c[1] === i$(sp) && c[2] === i$(va) && plain(c[3]).startsWith(i2(ro)), JSON.stringify(c.slice(0, 4)));
+        check(`store ${s}: the strip shows each day oldest to newest (${states.join(', ')}) and its aria label lists each day with its state`,
+          shown.join() === states.join() && c[6].includes('aria-label="' + aria + '"') &&
+          W.every((d, i) => c[6].includes('title="' + dl(d)) && (states[i] !== 'provisional' || /still coming in"/.test(c[6]))), `${shown.join()} | ${(c[6].match(/aria-label="[^"]*"/) || [''])[0]}`);
+        if (s === 'Mixed') check('store Mixed: muted row, no target ("none"), no days under ("-"), no badge, ROAS not coloured',
+          /<tr class="bf-st-row bf-st-mixed" data-store="Mixed">/.test(card) && c[4] === 'none' && c[5] === '-' && !/bf-ok|bf-red/.test(c[3]) && !/bf-hold|bf-watch|<small>/.test(c[0]), JSON.stringify(c.slice(0, 6)));
+        else {
+          const e = expectOf(s, sv);
+          check(`store ${s}: colour from the SETTLED days (${i2(e.so)} vs ${i2(e.tgt)}: ${e.over ? 'green' : 'red'}), "${e.sub}", "${under} of ${judged} settled", note "${plain(e.note) || 'none'}" (P1, P2, P4, P5, P7)`,
+            c[4] === i2(e.tgt) && c[3] === '<span class="bf-' + (e.over ? 'ok' : 'red') + '">' + i2(ro) + '</span><small>' + e.sub + '</small>' && c[5] === under + ' of ' + judged + ' settled' &&
+            c[0] === LABEL[s] + e.note, `${c[3]} | ${c[5]} | ${c[0]}`);
+        }
+      }
+      check('the fixture covers a held store (CAN), a WATCH store (AUS) and a clear one (USA)', expectOf('CAN', sv).held && expectOf('AUS', sv).watch && !expectOf('USA', sv).held && !expectOf('USA', sv).watch);
+      const tot = logical(cellsOf((/<tr class="bf-st-total">[\s\S]*?<\/tr>/.exec(card) || [''])[0]));
+      check('All stores row: spend, value and ROAS over all four stores, Mixed included (independent)', tot[1] === i$(allSpend) && tot[2] === i$(allValue) && tot[3] === i2(allValue / allSpend), JSON.stringify(tot.slice(0, 4)));
+      const badges = card.match(/<span class="bf-hold">HOLD SCALING<\/span>/g) || [], watches = card.match(/<span class="bf-watch">WATCH<\/span>/g) || [];
+      check('one red HOLD SCALING badge (Canada) and one amber WATCH badge (Australia), each with a space before it',
+        badges.length === 1 && watches.length === 1 && rowOf(card, 'CAN').includes('<td>Canada <span class="bf-hold">') && rowOf(card, 'AUS').includes('<td>Australia <span class="bf-watch">') &&
+        /<tr class="bf-st-row bf-st-held" data-store="CAN">/.test(card), plain(rowOf(card, 'AUS')).slice(0, 160));
+      check('P3 + P6: the lines under the card: basis + Mixed, the 2 days still coming in (a hold can show up to 2 days late, what WATCH means), and that this card adds Google + Meta',
+        card.includes('<div class="bf-note bf-st-foot"><div>' + FOOT1 + '</div><div>' + FOOT2 + FOOTW + '</div><div>' + FOOT3 + '</div></div>') && /<\/table><\/div><\/div><div class="bf-note bf-st-foot">/.test(card),
+        plain(card.slice(card.indexOf('bf-st-foot'))).slice(0, 500));
+      const legend = (card.match(/<div class="legend">[\s\S]*?<\/div>/) || [''])[0];
+      check('legend: at or over, under, still coming in, no target; no "No data" swatch while no day is missing',
+        /<i class="bf-sd over"><\/i>At or over target/.test(legend) && /<i class="bf-sd under"><\/i>Under target/.test(legend) && /<i class="bf-sd provisional"><\/i>Still coming in/.test(legend) &&
+        /<i class="bf-sd none"><\/i>No target/.test(legend) && !/No data/.test(legend), legend);
+      check('store card: no em-dash anywhere', !/—/.test(card));
+      const M600 = (html.match(/@media \(max-width:600px\)\{[^\n]*\}/g) || []).join(' ');
+      check('CSS: HOLD red, WATCH amber, under days a minus mark and provisional days a dot (not colour alone), Mixed muted; on a phone the store and 7-day ROAS columns are 140 px and the small labels wrap',
+        /\.bf-hold\{[^}]*color:var\(--bad\)[^}]*border:1px solid var\(--bad\)/.test(html) && /\.bf-watch\{[^}]*color:var\(--sale\)[^}]*border:1px solid var\(--sale\)/.test(html) &&
+        /\.bf-sd\.under::after\{/.test(html) && /\.bf-sd\.provisional::after\{/.test(html) && /\.bf-st-mixed td\{color:var\(--muted\)\}/.test(html) &&
+        /\.bf-st-table td:first-child\{min-width:140px\}/.test(M600) && /\.bf-st-table td:nth-child\(2\)\{min-width:140px\}/.test(M600) && /\.bf-st-table small\{white-space:normal\}/.test(M600) && /\.bf-stores-wrap\{display:contents\}/.test(html), M600.slice(0, 200));
+      // D3: the page-level "never added together" sentences now say they hold outside this card
+      check('D3: the BFCM footnote and the forecast note say Google and Meta are never added together outside the Store pacing card',
+        base.TA.CHANNELS.bfcm.footnote.includes('Google and Meta both count some of the same orders, so outside the Store pacing card their revenue is never added together.') &&
+        h.includes('Google and Meta both count some of the same orders, so outside the Store pacing card their revenue figures are never added together. Store revenue is the one total.'), base.TA.CHANNELS.bfcm.footnote.slice(0, 260));
+      // P6: one plain term for the date basis on the whole BFCM page
+      check('P6: the BFCM page says "by purchase date" (footnote, Google ROAS tile, forecast, store card) and never "conversion time"',
+        /counted by purchase date/.test(base.TA.CHANNELS.bfcm.footnote) && /by purchase date/.test(tileOf(h, 'google').s) && h.includes('Google\'s own count, by purchase date') &&
+        !/conversion time/.test(h + base.TA.CHANNELS.bfcm.footnote + base.TA.CHANNELS.bfcm.subline), tileOf(h, 'google').s);
+      check('a fresh store tab (pulled 8 h ago, newest day yesterday) shows no "Not updated" warning', !/bf-st-stale|Not updated/.test(card));
+      {
+        // P1: a store over target on its settled days whose 2 newest days (still filling) read low stays green, with the 7-day number shown
+        const low = toCsv(recs.map((r, i) => {
+          if (i === 0 || r[ci('Store')] !== 'USA' || !PROV.includes(r[ci('Date')])) return r;
+          const c = r.slice(); c[ci('Total Value')] = c[ci('Total Spend')]; c[ci('ROAS')] = '1.00'; return c;
+        }));
+        const b = await bootBfcm({ bf: { store: low } }), c = logical(cellsOf(rowOf(cardOf(b.html()), 'USA')));
+        const so = sumOver(SETTLED, 'USA', 'Total Value') / sumOver(SETTLED, 'USA', 'Total Spend');
+        check('P1: USA settled ' + i2(so) + ' (over 12.27x) with the 2 newest days at 1x: the 7-day number dips under target but stays green, "settled ' + i2(so) + ', at or over target"',
+          /^<span class="bf-ok">\d+\.\d\dx<\/span>/.test(c[3]) && parseFloat(plain(c[3])) < 12.27 && c[3].includes('<small>settled ' + i2(so) + ', at or over target</small>') && !/bf-watch/.test(c[0]), c[3]);
+      }
+      {
+        // P3: no day still coming in (a sheet from before the contract change): no "Still coming in" swatch, no provisional line
+        const b = await bootBfcm({ bf: { store: BFX.store.replace(/"PROVISIONAL"/g, '"FALSE"') } });
+        const c = cardOf(b.html()), lg = (c.match(/<div class="legend">[\s\S]*?<\/div>/) || [''])[0];
+        check('P3: without provisional days, no "Still coming in" swatch, no provisional line, no "settled" prefix',
+          !/Still coming in/.test(lg) && !c.includes(FOOT2) && c.includes('<div class="bf-note bf-st-foot"><div>' + FOOT1 + '</div><div>' + FOOT3 + '</div></div>') && !/settled \d/.test(rowOf(c, 'USA')), lg);
+      }
+
+      // the same tab with its columns reordered and an extra column renders the same card (read by header name)
+      {
+        const perm = [15, 3, 0, 14, 9, 1, 8, 2, 4, 5, 6, 7, 10, 11, 12, 13];
+        const moved = recs.map((r, i) => [i === 0 ? 'Notes' : 'n/a'].concat(perm.map(p => r[p])).map(x => '"' + String(x).replace(/"/g, '""') + '"').join(',')).join('\n');
+        const b = await bootBfcm({ bf: { store: moved } });
+        check('store tab with its columns reordered (and a Notes column) renders the identical card', cardOf(b.html()) === card, plain(cardOf(b.html())).slice(0, 160));
+      }
+      // fail soft: whatever goes wrong with the store tab, the card is the one "no data yet" line and the rest of the
+      // page is byte-for-byte what it is with a good store tab
+      const cases = [
+        ['the tab does not exist yet (gviz answers with Sheet1)', { store: csv }],
+        ['Google returns an HTML page', { store: null }],
+        ['the fetch fails', { store: 'NETWORK-ERROR' }],
+        ['an empty answer', { store: '' }],
+        ['the header only', { store: BFX.store.split('\n')[0] + '\n' }],
+        ['a header that does not match (one column renamed)', { store: BFX.store.replace('"Total Value"', '"Total Revenue"') }],
+        ['an answer cut short', { store: BFX.store.replace(/\n?$/, '\n') + '"2026-10-17","USA","1"\n' }],
+      ];
+      for (const [why, bf] of cases) {
+        const b = await bootBfcm({ bf });
+        const hb = b.html();
+        check('store tab fail-soft (' + why + '): "Store pacing: no data yet", the rest of the page unchanged',
+          hb.includes(NONE) && !/<h2>Store pacing<\/h2>/.test(hb) && !/Something went wrong/.test(hb) && b.V._state.rows.length === 16 && rest(hb) === rest(h) && b.V._state.errStreak === 0,
+          plain(hb).slice(0, 160));
+      }
+      {
+        // an index.html from before v4.1 (no storeCsvUrl) running this view: no store fetch, the no-data line
+        const b = await bootBfcm({ open: false });
+        delete b.TA.CHANNELS.bfcm.storeCsvUrl;
+        b.TA.CHANNELS.bfcm.enabled = true;
+        await b.TA.switchChannel('bfcm'); await flush();
+        const n = bfUrls(b.t.fetchLog);
+        check('no storeCsvUrl (a cached pre-v4.1 index.html): no store fetch, "no data yet", the rest unchanged', n.store === 0 && n.daily === 1 && b.html().includes(NONE) && rest(b.html()) === rest(h), JSON.stringify(n));
+      }
+      for (const fn of ['parseStoreDaily', 'storeSummary']) {
+        const b = await bootBfcm({ open: false });
+        b.t.sandbox.BFCM_CORE[fn] = () => { throw new Error('boom'); };
+        b.TA.CHANNELS.bfcm.enabled = true;
+        await b.TA.switchChannel('bfcm'); await flush();
+        check('a fault inside ' + fn + ' never breaks the page (the no-data line, every other band as before)', b.html().includes(NONE) && !/Something went wrong/.test(b.html()) && rest(b.html()) === rest(h));
+      }
+      {
+        // no sheet text ever reaches the card: a hostile Store or Flag cell is dropped or read as "not flagged"
+        const evil = BFX.store.replace('"2026-10-16","USA"', '"2026-10-16","<img src=x onerror=alert(1)>"').replace(/"HOLD SCALING"/g, '"<b>HOLD SCALING</b>"');
+        const b = await bootBfcm({ bf: { store: evil } });
+        const c = cardOf(b.html());
+        check('XSS: a hostile Store or Flag cell never reaches the page (USA 16 Oct missing, no HOLD badge)', !!c && !/<img|<b>|onerror/.test(c) && /missing 16 Oct/.test(rowOf(c, 'USA')) && !/bf-hold/.test(c), plain(c).slice(0, 200));
+      }
+      {
+        // P9: a failed store refresh keeps the last good card WITHOUT a repaint (its slot in the refresh signature is the
+        // last good answer); a store-only change patches the card alone (no full repaint: open panels stay open)
+        const b = await bootBfcm({});
+        const charts0 = b.t.createdCharts.length;
+        b.bf.store = 'NETWORK-ERROR';
+        await b.clock.advance(15 * 60000);
+        b.bf.store = BFX.store;
+        await b.clock.advance(15 * 60000);
+        check('P9: a store fetch that fails then answers the same again causes no repaint and keeps the card (daily refresh never slowed)',
+          b.t.createdCharts.length === charts0 && cardOf(b.html()) === card && !wrapOf(b) && b.V._state.errStreak === 0 && bfUrls(b.t.fetchLog).daily === 3, `charts ${charts0} -> ${b.t.createdCharts.length}`);
+        b.bf.store = BFX.store.replace(/"HOLD SCALING"/g, '""');
+        await b.clock.advance(15 * 60000);
+        const w = wrapOf(b);
+        check('P9: new store rows patch the card alone (no full repaint): every Flag cleared, no HOLD badge, "Under target 3 settled days in a row" as a plain note',
+          b.t.createdCharts.length === charts0 && w.startsWith('<div id="bf-stores">') && !/bf-hold/.test(w) && rowOf(w, 'CAN').includes('<td>Canada<small>Under target 3 settled days in a row</small></td>'), plain(rowOf(w, 'CAN')).slice(0, 160));
+      }
+      {
+        // P9: a first-load store answer that lands after the 10 s timeout is shown when it lands (not 15 minutes later)
+        const b = await bootBfcm({ open: false, bf: { store: { delayMs: 11000, text: BFX.store } } });
+        b.TA.CHANNELS.bfcm.enabled = true;
+        const p = b.TA.switchChannel('bfcm');
+        await flush(); await b.clock.advance(10000); await p; await flush();
+        const first = b.html(), charts1 = b.t.createdCharts.length;
+        await b.clock.advance(1000); await flush();
+        check('P9: the first paint at 10 s says "no data yet"; the answer landing at 11 s patches in the card (no refetch, no full repaint)',
+          first.includes(NONE) && wrapOf(b).startsWith('<div id="bf-stores">') && wrapOf(b) === storesOf(h) && b.t.createdCharts.length === charts1 && bfUrls(b.t.fetchLog).store === 1, plain(wrapOf(b)).slice(0, 120));
+      }
+      {
+        // D7: a missing day gets its own outlined "No data" swatch in the legend (only while a day is missing)
+        const b = await bootBfcm({ bf: { store: BFX.store.split('\n').filter(l => !/^"2026-10-13","AUS"/.test(l)).join('\n') } });
+        const c = cardOf(b.html()), lg = (c.match(/<div class="legend">[\s\S]*?<\/div>/) || [''])[0];
+        check('D7: with a day missing, the strip shows it outlined and the legend adds "No data"', /<i class="bf-sd gap"><\/i>No data/.test(lg) && /<i class="bf-sd gap" title="Tue 13 Oct · no data"><\/i>/.test(rowOf(c, 'AUS')) && /missing 13 Oct/.test(rowOf(c, 'AUS')), lg);
+      }
+      {
+        // D8: a hand-typed row dated today (Toronto) or later is ignored: the card is exactly the card without it
+        const extra = ['"2026-10-17","CAN","1.00","1.00","0","0.00","0.00","0","1.00","1.00","1.00","10.44","FALSE","0","","2026-10-17T10:00:00.000Z"',
+          '"2026-10-20","USA","5.00","50.00","0","0.00","0.00","0","5.00","50.00","10.00","12.27","TRUE","9","HOLD SCALING","2026-10-17T10:00:00.000Z"'];
+        const b = await bootBfcm({ bf: { store: BFX.store.replace(/\n?$/, '\n') + extra.join('\n') + '\n' } });
+        check('D8: rows dated today (17 Oct, Toronto) or later never change the card', cardOf(b.html()) === card, plain(cardOf(b.html())).slice(0, 200));
+      }
+      {
+        // D4: the card warns when its tab is not being updated: the newest pull over 30 h old, or the newest day older than
+        // the earlier of Toronto today minus 2 days and the sale end (P8); a 60 s repaint brings the warning without a
+        // refetch; never once the sale is over
+        const WARN = (since, newest) => '<div class="bf-st-stale">Not updated since ' + since + '. The newest day here is ' + newest + ', so these store figures may be out of date.</div>';
+        const p = await bootBfcm({ now: '2026-10-18T16:30:00.000Z' });   // 30.5 h after the 10:00Z pull; newest day 16 Oct = today 18 Oct - 2
+        check('D4: newest pull over 30 h old: "Not updated since 17 Oct, 6:00 am Toronto time" inside the card', cardOf(p.html()).includes(WARN('17 Oct, 6:00 am Toronto time', '16 Oct')), plain(cardOf(p.html())).slice(0, 240));
+        const d = await bootBfcm({ now: '2026-10-19T05:00:00.000Z', bf: { store: BFX.store.replace(/2026-10-17T10:00:00\.000Z/g, '2026-10-19T03:00:00.000Z') } });
+        check('D4: a fresh pull but the newest day (16 Oct) older than Toronto today (19 Oct) minus 2: "Not updated since 16 Oct"', cardOf(d.html()).includes(WARN('16 Oct', '16 Oct')), plain(cardOf(d.html())).slice(0, 240));
+        const t = await bootBfcm({});
+        await t.clock.advance(23 * 3600000);   // 31 h after the pull, the sheet unchanged (every poll answers the same)
+        check('D4: the 60 s repaint shows the warning once the pull passes 30 h, without a new answer from the sheet', cardOf(t.html()).includes(WARN('17 Oct, 6:00 am Toronto time', '16 Oct')), plain(cardOf(t.html())).slice(0, 240));
+        const o = await bootBfcm({ now: '2026-12-20T17:00:00.000Z' });   // sale end 6 Dec + 8: final figures, no stale warnings anywhere
+        check('D4: no "Not updated" warning once the sale is over (the figures are final)', /<h2>Store pacing<\/h2>/.test(o.html()) && !/bf-st-stale/.test(o.html()));
+        // P8: after the sale end (6 Dec) the writer stops at 6 Dec: on 10 Dec, with a recent pull, that is not "not updated"
+        const dec = toCsv(recs.map((r, i) => { if (!i) return r; const c = r.slice(); c[ci('Date')] = addD(c[ci('Date')], 51); c[ci('Pulled At')] = '2026-12-10T09:00:00.000Z'; return c; }));
+        const e = await bootBfcm({ now: '2026-12-10T17:00:00.000Z', bf: { store: dec } });
+        check('P8: on 10 Dec a tab ending on the sale end (6 Dec), pulled this morning, shows no "Not updated" warning', /Last 7 days, 30 Nov to 6 Dec/.test(cardOf(e.html())) && !/bf-st-stale/.test(e.html()), plain(cardOf(e.html())).slice(0, 160));
+      }
+      {
+        // P11: while a config field has focus the 60 s timer's held repaint records the store warning state, so it does
+        // not repaint again every minute (counted by the held repaint's write to the freshness line)
+        const b = await bootBfcm({ bf: { store: BFX.store.replace(/2026-10-17T10:00:00\.000Z/g, '2026-10-16T13:00:00.000Z') } });   // 29 h old at boot
+        let hits = 0;
+        const realGet = b.t.documentStub.getElementById;
+        b.t.documentStub.getElementById = id => { if (id === 'bf-fresh') hits++; return realGet(id); };
+        b.t.els.content.contains = () => true;
+        b.t.documentStub.activeElement = { tagName: 'INPUT', type: 'number', getAttribute: k => (k === 'data-bf' ? 'budget-total' : null) };
+        await b.clock.advance(70 * 60000);   // the pull passes 30 h at 19:00Z: one held repaint
+        const at = hits;
+        await b.clock.advance(5 * 60000);
+        check('P11: with a field focused, the store warning turning on holds ONE repaint, not one every minute', at >= 1 && hits === at, `held repaints ${at}, then +${hits - at} in 5 min`);
+        b.t.documentStub.activeElement = null;
+      }
+      {
+        // D9: the store tab can never hold the page up: its fetch is raced against a 10 s timeout ("no data yet")
+        const b = await bootBfcm({ open: false, bf: { store: 'SLOW' } });
+        b.TA.CHANNELS.bfcm.enabled = true;
+        let done = false;
+        const p = b.TA.switchChannel('bfcm').then(() => { done = true; });
+        await flush(); await b.clock.advance(9000);
+        const early = b.html(), wasDone = done;
+        await b.clock.advance(1000); await p; await flush();
+        const hb = b.html();
+        check('D9: a store fetch that never answers holds the first paint 10 s at most, then the page paints with "no data yet" and every other band as before',
+          !wasDone && /Loading the day-by-day sale data/.test(early) && done && hb.includes(NONE) && rest(hb) === rest(h), plain(early).slice(0, 80));
+        const r = await bootBfcm({});
+        r.bf.store = 'SLOW'; r.bf.daily = r.bf.daily.replace('"2026-10-16","876.00"', '"2026-10-16","999.00"');
+        await r.clock.advance(15 * 60000 + 10000);
+        check('D9: on a refresh, a hung store fetch delays new figures 10 s at most and the last good card stays', /\$999/.test(r.html()) && cardOf(r.html()) === card);
+        await r.clock.advance(15 * 60000 - 5000);   // the next refresh started 5 s ago and waits on the hung store fetch, its 10 s timer pending
+        await r.TA.switchChannel('google'); await flush();
+        check('D9: leaving the view while a store fetch hangs clears its 10 s timer (no timers left)', r.clock.pending() === 0, String(r.clock.pending()));
+      }
     }
 
     // ---- save flow (spec 21, 22, 43) with a fetch stub for the config endpoint
@@ -1790,7 +2080,8 @@ async function main() {
         await b.V.refresh(); await flush();
         const fresh = /\$999/.test(b.html());
         gates.forEach(g => g()); await slow; await flush();
-        check('L8: the late, older refresh does not overwrite the newer figures', fresh && /\$999/.test(b.html()) && gates.length === 3, `fresh=${fresh} gates=${gates.length}`);
+        // 4 gated fetches: daily, config, log and (v4.1) the store tab
+        check('L8: the late, older refresh does not overwrite the newer figures', fresh && /\$999/.test(b.html()) && gates.length === 4, `fresh=${fresh} gates=${gates.length}`);
       }
 
       // ---- L9: an out-of-range target says so beside it, is never posted, and never drives the maths
@@ -1823,8 +2114,8 @@ async function main() {
         await p; await flush();
         const h = b.html();
         const e = await bootBfcm({ bf: { config: '<html>not a csv</html>' } });
-        check('L12: the chart scroll box and both tables are focusable labelled regions',
-          /<div class="bf-chartscroll" id="bf-chartscroll" tabindex="0" role="region" aria-label="[^"]+">/.test(h) && (h.match(/<div class="bf-tw" id="[\w-]+" tabindex="0" role="region" aria-label="[^"]+">/g) || []).length === 2);
+        check('L12: the chart scroll box and all three tables (weeks, days, v4.1 store pacing) are focusable labelled regions',
+          /<div class="bf-chartscroll" id="bf-chartscroll" tabindex="0" role="region" aria-label="[^"]+">/.test(h) && (h.match(/<div class="bf-tw" id="[\w-]+" tabindex="0" role="region" aria-label="[^"]+">/g) || []).length === 3);
         // pass 2 P1: the config-error alert is repainted with the view, so it no longer carries a role (#bf-live says it once)
         check('L12 + pass 2 P1: the loading text is role=status; the config-error alert shows without a role of its own', /<div class="loading" role="status">/.test(loading) && /<div class="bf-alert">Budget settings could not be read/.test(e.html()), loading.slice(0, 120));
         check('L12: at phone width .bf-pre and .bf-save are at least 40 px tall', /\.bf-pre,\.bf-save\{min-height:40px\}/.test(BF_600), BF_600.slice(0, 200));
@@ -2188,11 +2479,16 @@ async function main() {
     try { live = { daily: await fetchCSV(B.dailyCsvUrl), config: await fetchCSV(B.configCsvUrl), log: await fetchCSV(B.logCsvUrl) }; } catch (e) { live = null; }
     check('live BFCM tabs fetched (the page\'s own URLs)', !!live);
     if (live) {
+      // v4.1: the live store tab too (until the writer creates it, gviz answers with Sheet1 and the card says no data yet)
+      try { live.store = await fetchCSV(B.storeCsvUrl); } catch (e) { live.store = 'NETWORK-ERROR'; }
       const { V, html } = await bootBfcm({ now: new Date().toISOString(), bf: live });
       const h = html();
       check('live: rows parsed (>= 15 days from 1 Oct)', V._state.rows.length >= 15 && V._state.rows[0].date === '2026-10-01', `rows=${V._state.rows.length}`);
       check('live: header tripwire passes and the config reads', !/needs attention/.test(h) && !/could not be read/.test(h));
       check('live: Google ROAS tile renders a value', /x$/.test(tileOf(h, 'google').v), tileOf(h, 'google').v);
+      const st = V._state.storeRows.length;
+      check('live: the store card renders (' + st + ' store rows) or says "Store pacing: no data yet", and never breaks the page',
+        (st ? /<h2>Store pacing<\/h2>/.test(h) : h.includes('<div id="bf-stores" class="bf-info">Store pacing: no data yet</div>')) && !/Something went wrong/.test(h), String(V._state.storeError));
     }
   }
 

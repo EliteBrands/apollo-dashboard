@@ -114,6 +114,169 @@
     return { rows: rows, error: null };
   }
 
+  // ---- parse the per-store tab (v4.1, Maria 30 Oct: daily pacing per store, hold scaling after 3 days under target)
+  // Read BY HEADER NAME, never by position, so the writer can reorder or add columns. Anything wrong (no tab, an empty
+  // tab, a header that does not match, an answer cut short, input that is not text) is an error and never a throw: the
+  // card then says "no data yet" and the rest of the BFCM page does not depend on this tab at all. Careful: gviz answers
+  // a tab that does not exist with the FIRST sheet (Sheet1), so a missing tab shows up here as a header that does not match.
+  var STORE_HEADERS = ['Date', 'Store', 'Google Spend', 'Google Value', 'Google Purchases', 'Meta Spend', 'Meta Value', 'Meta Purchases',
+    'Total Spend', 'Total Value', 'ROAS', 'Target ROAS', 'Under Target', 'Days Under In A Row', 'Flag', 'Pulled At'];
+  var STORES = ['USA', 'CAN', 'AUS', 'Mixed'];   // the card's row order; Mixed = spend that serves more than one store (no target)
+  var HOLD_FLAG = 'HOLD SCALING';
+  var STORE_TAB = 'BFCM Store Daily';
+  function headKey(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
+  function storeOf(s) { var k = headKey(s); for (var i = 0; i < STORES.length; i++) if (STORES[i].toLowerCase() === k) return STORES[i]; return null; }
+  function boolOf(s) { var k = headKey(s); return k === 'true' ? true : k === 'false' ? false : null; }
+  function addN(a, b) { return (a == null || b == null) ? null : a + b; }
+  function parseStoreDaily(csvText, parseCSV) {
+    if (typeof csvText !== 'string' || !csvText.trim()) return { rows: [], error: STORE_TAB + ' is empty' };
+    var recs;
+    try { recs = parseCSV(csvText); } catch (e) { return { rows: [], error: STORE_TAB + ' could not be parsed' }; }
+    if (!recs || !recs.length) return { rows: [], error: STORE_TAB + ' is empty' };
+    var head = recs[0], col = Object.create(null), dup = Object.create(null), i;
+    for (i = 0; i < head.length; i++) { var hk = headKey(head[i]); if (!hk) continue; if (hk in col) dup[hk] = true; else col[hk] = i; }
+    var at = {};
+    for (i = 0; i < STORE_HEADERS.length; i++) {
+      var k = headKey(STORE_HEADERS[i]);
+      if (!(k in col) || dup[k]) return { rows: [], error: STORE_TAB + ' header does not match' };
+      at[STORE_HEADERS[i]] = col[k];
+    }
+    var byKey = Object.create(null);
+    for (var j = 1; j < recs.length; j++) {
+      var r = recs[j];
+      // gviz writes every column of every row: a shorter record is an answer that was cut short, never partial rows
+      if (r.length < head.length) return { rows: [], error: STORE_TAB + ' answer was cut short' };
+      var date = String(r[at.Date] || '').trim(), store = storeOf(r[at.Store]);
+      if (!realDate(date) || !store) continue;   // a note row, a blank row or a store the card does not know
+      var mixed = store === 'Mixed', spend = num(r[at['Total Spend']]), value = num(r[at['Total Value']]);
+      // the newest 2 complete days are PROVISIONAL (Google keeps adding sales for ~2 days): Under Target says so, and the
+      // streak + flag on those rows are carried from the last settled day. Mixed rows are not marked.
+      var provisional = !mixed && headKey(r[at['Under Target']]) === 'provisional';
+      // ROAS is blank when the day had no spend; a blank cell on a day with spend is worked out from value / spend
+      var roas = (spend == null || spend === 0) ? null : num(r[at.ROAS]);
+      if (roas == null && spend) roas = div(value, spend);
+      byKey[date + '|' + store] = {
+        date: date, store: store, mixed: mixed,
+        google: { spend: num(r[at['Google Spend']]), value: num(r[at['Google Value']]), purchases: num(r[at['Google Purchases']]) },
+        meta: { spend: num(r[at['Meta Spend']]), value: num(r[at['Meta Value']]), purchases: num(r[at['Meta Purchases']]) },
+        spend: spend, value: value, roas: roas, provisional: provisional,
+        // Mixed has no target, so nothing about a target is read for it (whatever the cells say)
+        target: mixed ? null : num(r[at['Target ROAS']]),
+        under: mixed ? null : boolOf(r[at['Under Target']]),
+        streak: mixed ? null : num(r[at['Days Under In A Row']]),
+        flag: !mixed && headKey(r[at.Flag]) === HOLD_FLAG.toLowerCase(),
+        pulledAt: String(r[at['Pulled At']] || '').trim() || null
+      };
+    }
+    var rows = Object.keys(byKey).map(function (key) { return byKey[key]; }).sort(function (a, b) {
+      return a.date < b.date ? -1 : a.date > b.date ? 1 : STORES.indexOf(a.store) - STORES.indexOf(b.store);
+    });
+    return { rows: rows, error: null };
+  }
+  // under target on that day: the sheet's Under Target cell, else ROAS below target when both are known, else unknown.
+  // A provisional day is never under or over: it never counts toward the hold rule
+  function underOf(r) {
+    if (!r || r.mixed || r.provisional) return null;
+    if (r.under === true || r.under === false) return r.under;
+    return (r.roas == null || r.target == null) ? null : r.roas < r.target;
+  }
+  // per store, the last nDays days of the tab (ending on its newest day, the last complete Toronto day): totals,
+  // ROAS vs the newest target, a state per day, days under, the current streak and the flag of the store's newest day.
+  // Totals follow the page rule: a day missing in the window makes them null, never a partial sum. null when no rows.
+  // A day is provisional when any store's row that day says so (Mixed rows are not marked, so they follow the date);
+  // provisional days count in the totals but are never judged. todayISO (Toronto): rows dated on or after it are ignored,
+  // so a hand-typed future row cannot move the window and blank the totals.
+  function storeSummary(rows, nDays, todayISO) {
+    var n = (typeof nDays === 'number' && isFinite(nDays) && nDays >= 1) ? Math.floor(nDays) : 7;
+    if (rows && todayISO && realDate(todayISO)) rows = rows.filter(function (r) { return r.date < todayISO; });
+    if (!rows || !rows.length) return null;
+    var by = Object.create(null), provDate = Object.create(null), first = null, last = null, pulled = null, pulledMs = -Infinity, pulls = [];
+    rows.forEach(function (r) {
+      by[r.store + '|' + r.date] = r;
+      if (r.provisional) provDate[r.date] = true;
+      if (first == null || r.date < first) first = r.date;
+      if (last == null || r.date > last) last = r.date;
+      var t = r.pulledAt ? Date.parse(r.pulledAt) : NaN;
+      if (isFinite(t) && pulls.indexOf(r.pulledAt) < 0) pulls.push(r.pulledAt);
+      if (isFinite(t) && t > pulledMs) { pulledMs = t; pulled = r.pulledAt; }
+    });
+    var from = maxDate(first, addDays(last, -(n - 1))), days = eachDay(from, last);
+    var stores = STORES.map(function (s) {
+      var mixed = s === 'Mixed', spend = 0, value = 0, sSpend = 0, sValue = 0, settled = 0, under = 0, judged = 0, latest = null, lastSettled = null, gaps = [];
+      var cells = days.map(function (d) {
+        var r = by[s + '|' + d];
+        if (!r) { gaps.push(d); if (!provDate[d]) { sSpend = null; sValue = null; } return { date: d, state: 'gap', spend: null, value: null, roas: null, target: null }; }
+        latest = r;
+        spend = addN(spend, r.spend); value = addN(value, r.value);
+        if (!provDate[d]) { settled++; lastSettled = r; sSpend = addN(sSpend, r.spend); sValue = addN(sValue, r.value); }
+        var u = provDate[d] ? null : underOf(r), state = provDate[d] ? 'provisional' : u === true ? 'under' : u === false ? 'over' : 'none';
+        if (state === 'under') under++;
+        if (state === 'under' || state === 'over') judged++;
+        return { date: d, state: state, spend: r.spend, value: r.value, roas: r.roas, target: r.target };
+      });
+      if (gaps.length) { spend = null; value = null; }
+      if (!settled) { sSpend = null; sValue = null; }
+      var streak = null;
+      if (!mixed && latest) {
+        if (latest.streak != null) streak = latest.streak;
+        else {   // the column is blank: count the days under in a row back from the newest SETTLED day (any span of the tab)
+          streak = 0;
+          var d = latest.date;
+          while (by[s + '|' + d] && (by[s + '|' + d].provisional || provDate[d])) d = addDays(d, -1);
+          for (; by[s + '|' + d] && underOf(by[s + '|' + d]) === true; d = addDays(d, -1)) streak++;
+        }
+      }
+      var flag = !!(latest && latest.flag && !mixed);
+      var target = mixed || !latest ? null : (latest.target != null ? latest.target : lastSettled ? lastSettled.target : null);
+      // WATCH (early signal): no flag yet, but counting the days still coming in (ROAS and target are written on those
+      // rows) the store is under target 3 or more days in a row up to its newest day. The run is read back from the
+      // newest day: provisional days under target, plus the settled streak only when every provisional day is under.
+      var watch = null;
+      if (!mixed && latest && !flag) {
+        var k = 0, all = true;
+        for (var w = last; provDate[w]; w = addDays(w, -1)) {
+          var pr = by[s + '|' + w], tg = pr && pr.target != null ? pr.target : target;
+          if (pr && pr.roas != null && tg != null && pr.roas < tg) k++; else { all = false; break; }
+        }
+        var run = all && k ? k + (streak || 0) : k;
+        if (k && run >= 3) watch = { n: run, prov: k };
+      }
+      return { store: s, mixed: mixed, days: cells, spend: spend, value: value, roas: div(value, spend),
+        // the verdict (colour, at or over / below) is read from the settled days only: the newest days read low while filling
+        settledDays: settled, settledSpend: sSpend, settledValue: sValue, settledRoas: div(sValue, sSpend),
+        target: target, underDays: mixed ? null : under, judgedDays: mixed ? null : judged,
+        streak: streak, flag: flag, watch: watch, latest: latest ? latest.date : null, gaps: gaps };
+    });
+    var tSpend = 0, tValue = 0, tGaps = [];
+    stores.forEach(function (st) {
+      tSpend = addN(tSpend, st.spend); tValue = addN(tValue, st.value);
+      st.gaps.forEach(function (g) { if (tGaps.indexOf(g) < 0) tGaps.push(g); });
+    });
+    return { from: from, to: last, n: days.length, days: days, stores: stores,
+      total: { spend: tSpend, value: tValue, roas: div(tValue, tSpend), gaps: tGaps.sort() },
+      provisional: days.filter(function (d) { return !!provDate[d]; }),
+      holds: stores.filter(function (st) { return st.flag; }).map(function (st) { return st.store; }),
+      watches: stores.filter(function (st) { return st.watch; }).map(function (st) { return st.store; }),
+      pulledAt: pulled, pulls: pulls };
+  }
+  // is the store tab still being written? stale when its newest day is older than the earlier of (Toronto today minus 2
+  // days) and the sale end (the writer normally has yesterday, or the day before until its afternoon run, and stops at the
+  // sale end), or its newest pull is over `hours` (30) old. A Pulled At later than now is ignored; no usable Pulled At is
+  // an unknown age, so stale. pulledAt = the newest usable pull. null when there is no summary.
+  function storeStaleness(sum, todayISO, now, hours, saleEnd) {
+    if (!sum) return null;
+    var limit = (hours == null ? 30 : hours) * 3600000, nowMs = now.getTime(), best = null, bestMs = -Infinity;
+    (sum.pulls || (sum.pulledAt ? [sum.pulledAt] : [])).forEach(function (p) {
+      var t = Date.parse(p);
+      if (isFinite(t) && t <= nowMs && t > bestMs) { bestMs = t; best = p; }
+    });
+    var dayLimit = (todayISO && realDate(todayISO)) ? addDays(todayISO, -2) : null;
+    if (dayLimit && saleEnd && realDate(saleEnd) && saleEnd < dayLimit) dayLimit = saleEnd;
+    var oldDay = !!(dayLimit && sum.to < dayLimit);
+    var oldPull = best == null || (nowMs - bestMs) > limit;
+    return { stale: oldDay || oldPull, oldDay: oldDay, oldPull: oldPull, newest: sum.to, pulledAt: best };
+  }
+
   // ---- resolve config + log
   function resolveConfig(configCsv, logCsv, parseCSV) {
     function failed(msg, saleStart, saleEnd) {
@@ -434,6 +597,7 @@
 
   return {
     DAILY_HEADERS: DAILY_HEADERS, CONFIG_HEADERS: CONFIG_HEADERS, LOG_HEADERS: LOG_HEADERS, SALE_DATES_ERROR: SALE_DATES_ERROR,
+    STORE_HEADERS: STORE_HEADERS, STORES: STORES, HOLD_FLAG: HOLD_FLAG, parseStoreDaily: parseStoreDaily, storeSummary: storeSummary, storeStaleness: storeStaleness,
     phases: phases, saleMonths: saleMonths, parseDaily: parseDaily, resolveConfig: resolveConfig, torontoDate: torontoDate, realDate: realDate,
     presetRange: presetRange, completeThrough: completeThrough, windowTotals: windowTotals, pacing: pacing,
     weekProjection: weekProjection, staleness: staleness, lagTag: lagTag,

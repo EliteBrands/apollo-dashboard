@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- apollo-dashboard v4.0.1 -->
+<!-- apollo-dashboard v4.1.0 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -254,8 +254,30 @@
   .bf-out{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   .bf-ftile .v{font-size:20px}
   .bf-basis{color:var(--muted)}
+  /* v4.1 store pacing card (BFCM Store Daily): a row per store, a 7-day strip, a red HOLD SCALING badge (Maria's rule) */
+  .bf-st-table td:first-child{white-space:normal;min-width:190px}
+  .bf-st-table td:last-child{white-space:nowrap}
+  .bf-st-mixed td{color:var(--muted)}
+  .bf-st-held td{background:rgba(255,107,107,.06)}
+  .bf-st-total td{border-top:1px solid var(--border);border-bottom:0;font-weight:600}
+  .bf-hold{display:inline-block;margin:4px 0 2px 4px;font-family:var(--head);font-weight:700;font-size:11px;letter-spacing:.06em;line-height:1.5;color:var(--bad);border:1px solid var(--bad);background:rgba(255,107,107,.12);border-radius:999px;padding:1px 10px;vertical-align:1px}
+  .bf-table small.bf-hold-note{color:var(--text)}
+  .bf-watch{display:inline-block;margin:4px 0 2px 4px;font-family:var(--head);font-weight:700;font-size:11px;letter-spacing:.06em;line-height:1.5;color:var(--sale);border:1px solid var(--sale);background:var(--sale-dim);border-radius:999px;padding:1px 10px;vertical-align:1px}   /* early signal: would be held if the days still coming in stay under */
+  .bf-table small.bf-watch-note{color:var(--text)}
+  .bf-stores-wrap{display:contents}   /* patchable wrapper: a store-only change rewrites the card alone */
+  .bf-strip{display:inline-flex;gap:3px;vertical-align:middle}
+  .bf-sd{display:inline-block;width:14px;height:14px;border-radius:3px;background:rgba(148,163,184,.22);position:relative}
+  .bf-sd.over{background:var(--good)} .bf-sd.under{background:var(--bad)}
+  .bf-sd.under::after{content:'';position:absolute;left:3px;right:3px;top:50%;height:2px;margin-top:-1px;background:var(--ink);opacity:.75}   /* a minus mark: under is not told by colour alone */
+  .bf-sd.provisional{background:rgba(148,163,184,.10);box-shadow:inset 0 0 0 1px rgba(148,163,184,.6)}   /* still coming in: outlined grey */
+  .bf-sd.provisional::after{content:'';position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:var(--text);opacity:.75}   /* plus a dot, so it is not told by colour alone */
+  .bf-sd.gap{background:transparent;border:1px dashed rgba(148,163,184,.55)}   /* no row for that day */
+  .bf-st .legend .bf-sd{width:10px;height:10px;margin-right:6px;vertical-align:-1px}
+  .bf-st .legend .bf-sd.under::after{left:2px;right:2px}
+  .bf-st-stale{border:1px solid var(--sale-line);background:var(--sale-dim);border-radius:12px;padding:8px 14px;font-size:12.5px;margin-top:12px;color:var(--text)}
+  .bf-st-foot{margin-top:8px}
   @media (max-width:980px){ .bf-tiles{grid-template-columns:repeat(2,minmax(0,1fr))} .bf-budget,.bf-fc{grid-template-columns:minmax(0,1fr)} }
-  @media (max-width:600px){ .bf-out{grid-template-columns:minmax(0,1fr)} .bf-wl{margin-left:0;flex-basis:100%} .bf-chartbox{height:380px} .bf-budget,.bf-fc{padding:16px} .bf-ph{padding:8px 6px;font-size:11px} .bf-ph b{font-size:11.5px} #bf-t-sale{grid-column:1/-1} .bf-pre,.bf-save{min-height:40px} .bf input{min-height:40px} .bf summary{padding:8px 0} }
+  @media (max-width:600px){ .bf-out{grid-template-columns:minmax(0,1fr)} .bf-wl{margin-left:0;flex-basis:100%} .bf-chartbox{height:380px} .bf-budget,.bf-fc{padding:16px} .bf-ph{padding:8px 6px;font-size:11px} .bf-ph b{font-size:11.5px} #bf-t-sale{grid-column:1/-1} .bf-pre,.bf-save{min-height:40px} .bf input{min-height:40px} .bf summary{padding:8px 0} .bf-st-table td:first-child{min-width:140px} .bf-st-table td:nth-child(2){min-width:140px} .bf-st-table small{white-space:normal} }
 </style>
 </head>
 <body>
@@ -300,12 +322,12 @@
   <footer>
     <b>Elite Brands</b>
     <span id="footnote">· Performance Marketing · Data: Google Ads API, purchase conversions counted by conversion time · Questions: reply to your weekly email</span>
-    <span class="ver">v4.0.1</span>
+    <span class="ver">v4.1.0</span>
   </footer>
 </div>
 
 <!-- cache-buster: bump all three together on ANY bfcm-*.js change (one ?v= value for the three files); keep mount() and CHANNELS.bfcm backward-compatible within one push (an old cached index.html can run new JS for ~10 min) -->
-<script src="bfcm-core.js?v=4.0.1"></script><script src="bfcm-view.js?v=4.0.1"></script><script src="bfcm-save.js?v=4.0.1"></script>
+<script src="bfcm-core.js?v=4.1.0"></script><script src="bfcm-view.js?v=4.1.0"></script><script src="bfcm-save.js?v=4.1.0"></script>
 <script>
 const SHEET_ID = '1IqcF3hZNmtBlsffVi7y9jToIVGbHyWsDuT6os5wHAt0';   // config.json dashboard_sheet_id
 const CSV_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=Sheet1`;   // google (kept for the sim's URL check)
@@ -411,9 +433,12 @@ const CHANNELS = {
     dailyCsvUrl: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=BFCM%20Daily`,
     configCsvUrl: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=BFCM%20Config`,
     logCsvUrl: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=BFCM%20Config%20Log`,
+    // v4.1 store pacing card: one row per complete Toronto day per store (clients/apollo-scooters/scripts/update-bfcm-store-daily-sheet.cjs).
+    // Optional: a missing tab (gviz then answers with Sheet1) or a header that does not match shows "Store pacing: no data yet"
+    storeCsvUrl: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&headers=1&sheet=BFCM%20Store%20Daily`,
     refreshMs: 900000,
     subline: 'Prepared by Elite Brands · BFCM 2026 · All figures CAD · Toronto days',
-    footnote: "· Performance Marketing · Google figures are Google Ads purchase conversions, counted by conversion time. Meta figures are Meta's own purchase figures (7-day click / 1-day view); Google and Meta both count some of the same orders, so their revenue is never added together. Store sales are Tracked Revenue from all three Shopify stores, the same basis as the Total MER view (orders after discounts, before shipping and tax), in CAD at Bank of Canada weekly rates. MER = store sales divided by Google + Meta ad spend. Days are Toronto calendar days, and every time shown is Toronto time · Questions: reply to your weekly email",
+    footnote: "· Performance Marketing · Google figures are Google Ads purchase conversions, counted by purchase date. Meta figures are Meta's own purchase figures (7-day click / 1-day view); Google and Meta both count some of the same orders, so outside the Store pacing card their revenue is never added together. Store sales are Tracked Revenue from all three Shopify stores, the same basis as the Total MER view (orders after discounts, before shipping and tax), in CAD at Bank of Canada weekly rates. MER = store sales divided by Google + Meta ad spend. Days are Toronto calendar days, and every time shown is Toronto time · Questions: reply to your weekly email",
   },
 };
 let CHANNEL='google';
