@@ -856,6 +856,11 @@
   }
 
   // ---- band 1: budget + pacing
+  // v4.2: the December budget covers the whole month (the December view paces it), these bars stop on the last sale day
+  function wholeMonthNote() {
+    const d = ctx && ctx.CHANNELS && ctx.CHANNELS.december;
+    return d && d.enabled && S.month === '2026-12' && !S.cfg.error && S.cfg.saleEnd < '2026-12-31' ? '<div class="bf-note">The December budget is for the whole month, and these bars stop on ' + dshort(S.cfg.saleEnd) + ', the last sale day. The December view follows the full month.</div>' : '';
+  }
   function budgetHTML() {
     const ms = C.saleMonths(S.cfg.saleStart, S.cfg.saleEnd);
     const mlabel = m => { const end = C.addDays(m + '-01', 40).slice(0, 7) + '-01', last = C.addDays(end, -1); return MONTH[+m.slice(5) - 1] + (S.cfg.saleEnd < last && S.cfg.saleEnd.slice(0, 7) === m ? ' (to ' + dshort(S.cfg.saleEnd) + ')' : ''); };
@@ -865,7 +870,7 @@
     else if (canEdit()) left += editControlsHTML();
     else left += readOnlyBudgetHTML();
     return '<div class="bf-band">1 · Budget</div><div class="bf-budget"><div class="bf-set">' + left + '</div>' +
-      '<div><div class="bf-cap">At the last-7-day pace, by the end of ' + MONTH[+S.month.slice(5) - 1] + '</div><div id="bf-pace">' + paceHTML() + '</div></div></div>';
+      '<div><div class="bf-cap">At the last-7-day pace, by the end of ' + MONTH[+S.month.slice(5) - 1] + '</div>' + wholeMonthNote() + '<div id="bf-pace">' + paceHTML() + '</div></div></div>';
   }
   function splitHTML(b) {
     if (!b || b.total == null) return '';

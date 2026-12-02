@@ -98,11 +98,11 @@ function makeElement(id) {
   return el;
 }
 
-// the page's inline script plus its local <script src="bfcm-*.js?v=..."> files, in document order
+// the page's inline script plus its local <script src="bfcm-*.js | december-*.js?v=..."> files, in document order
 function pageParts(pageFile) {
   const html = fs.readFileSync(pageFile, 'utf8');
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
-  const srcs = [...html.matchAll(/<script src="(bfcm-[a-z-]+\.js)(?:\?[^"]*)?"><\/script>/g)].map(m => m[1]);
+  const srcs = [...html.matchAll(/<script src="((?:bfcm|december)-[a-z-]+\.js)(?:\?[^"]*)?"><\/script>/g)].map(m => m[1]);
   return { html, inline, srcs, dir: path.dirname(pageFile) };
 }
 
@@ -252,18 +252,18 @@ async function main() {
   check('page script passes node --check', syntaxOK);
   {
     // v4: the page loads bfcm-core.js + bfcm-view.js + bfcm-save.js (cache-busted, all three on ONE ?v= value) BEFORE
-    // the inline script; check-deep L15: bumped together (now ?v=4.1.0, v4.1 store pacing), with the "bump all three together" comment above;
+    // the inline script; check-deep L15: bumped together (now ?v=4.2.0, v4.2 December view), with the "bump all three together" comment above;
     // pass 2 L7: the comment also says mount() and CHANNELS.bfcm stay backward-compatible within one push
     const parts = pageParts(PAGE);
-    check('page loads bfcm-core.js, bfcm-view.js and bfcm-save.js (?v=4.1.0, one unit, with the bump + backward-compatible comment) before the inline script',
-      /<!-- [^>]*bump all three together on ANY bfcm-\*\.js change[^>]*keep mount\(\) and CHANNELS\.bfcm backward-compatible within one push \(an old cached index\.html can run new JS for ~10 min\)[^>]*-->\s*<script src="bfcm-core\.js\?v=4\.1\.0"><\/script>\s*<script src="bfcm-view\.js\?v=4\.1\.0"><\/script>\s*<script src="bfcm-save\.js\?v=4\.1\.0"><\/script>\s*<script>/.test(html) && parts.srcs.join() === 'bfcm-core.js,bfcm-view.js,bfcm-save.js');
-    for (const f of ['bfcm-core.js', 'bfcm-view.js', 'bfcm-save.js']) {
+    check('page loads bfcm-core.js, bfcm-view.js and bfcm-save.js (?v=4.2.0, one unit, with the bump + backward-compatible comment) before the inline script',
+      /<!-- [^>]*bump all three together on ANY bfcm-\*\.js change[^>]*keep mount\(\) and CHANNELS\.bfcm backward-compatible within one push \(an old cached index\.html can run new JS for ~10 min\)[^>]*-->\s*<script src="bfcm-core\.js\?v=4.2.0"><\/script>\s*<script src="bfcm-view\.js\?v=4.2.0"><\/script>\s*<script src="bfcm-save\.js\?v=4.2.0"><\/script>\s*<!-- [^>]*bump both together on ANY december-\*\.js change -->\s*<script src="december-core\.js\?v=4\.2\.0"><\/script><script src="december-view\.js\?v=4\.2\.0"><\/script>\s*<script>/.test(html) && parts.srcs.join() === 'bfcm-core.js,bfcm-view.js,bfcm-save.js,december-core.js,december-view.js');
+    for (const f of ['bfcm-core.js', 'bfcm-view.js', 'bfcm-save.js', 'december-core.js', 'december-view.js']) {
       let ok = true;
       try { execFileSync(process.execPath, ['--check', path.join(parts.dir, f)], { stdio: 'pipe' }); } catch (e) { ok = false; }
       check(f + ' passes node --check', ok);
     }
-    check('version marker line 2 is v4.1.0 (pass 2 L7)', html.split(/\r?\n/)[1] === '<!-- apollo-dashboard v4.1.0 -->');
-    check('footer shows v4.1.0 (pass 2 L7)', /<footer>[\s\S]*v4\.1\.0[\s\S]*<\/footer>/.test(html) && !/<footer>[\s\S]*v4\.0\.[01][\s\S]*<\/footer>/.test(html));
+    check('version marker line 2 is v4.2.0 (pass 2 L7)', html.split(/\r?\n/)[1] === '<!-- apollo-dashboard v4.2.0 -->');
+    check('footer shows v4.2.0 (pass 2 L7)', /<footer>[\s\S]*v4\.2\.0[\s\S]*<\/footer>/.test(html) && !/<footer>[\s\S]*v4\.0\.[01][\s\S]*<\/footer>/.test(html));
   }
 
   const sheetId = (code.match(/SHEET_ID\s*=\s*'([^']+)'/) || [])[1];
@@ -548,10 +548,10 @@ async function main() {
     // holds at boot, then flip it in the sandbox so the view itself can be exercised.
     const shippedOn = A.CHANNELS.mer.enabled === true;   // whichever way the launch switch is set, the pill must MATCH it
     check('shipped flag: mer pill visibility matches CHANNELS.mer.enabled at boot', !!els['ch-mer'] && (shippedOn ? els['ch-mer'].style.display !== 'none' : els['ch-mer'].style.display === 'none'), `enabled=${shippedOn} display=${els['ch-mer'] && els['ch-mer'].style.display}`);
-    // the hint counts the pills on screen: four with mer and bfcm both on, three with mer alone, none named otherwise
+    // the hint counts the pills on screen: five with mer, bfcm and december on, three with mer alone, none named otherwise
     const hintNow = String((els['channelhint'] && els['channelhint'].textContent) || '');
-    const hintWant = shippedOn && A.CHANNELS.bfcm && A.CHANNELS.bfcm.enabled === true ? /^Four views/ : shippedOn ? /^Three views/ : null;
-    check('channel hint matches the number of pills on screen', hintWant ? hintWant.test(hintNow) : !/Three views|Four views/.test(hintNow), `hint=${hintNow}`);
+    const hintWant = shippedOn && A.CHANNELS.bfcm && A.CHANNELS.bfcm.enabled === true ? /^Five views/ : shippedOn ? /^Three views/ : null;
+    check('channel hint matches the number of pills on screen', hintWant ? hintWant.test(hintNow) : !/Three views|Four views|Five views/.test(hintNow), `hint=${hintNow}`);
     const before = A.channel;
     await A.switchChannel('mer'); await flush();
     check('shipped flag: switchChannel(mer) is a no-op while disabled (or opens it when enabled)', shippedOn ? A.channel === 'mer' : A.channel === before, `channel=${A.channel}`);
@@ -776,15 +776,15 @@ async function main() {
       // same character, so the browser's DOM is identical; the stub DOM keeps the raw string, so decode first.
       const decode = s => String(s).replace(/&#39;/g, "'").replace(/&quot;/g, '"');
       const firstDiff = (x, y) => { let i = 0; while (i < x.length && x[i] === y[i]) i++; return i >= x.length && i >= y.length ? '' : `at ${i}: v3.3 "${x.slice(Math.max(0, i - 40), i + 40)}" vs v4 "${y.slice(Math.max(0, i - 40), i + 40)}"`; };
-      // with the BFCM launch switch on (and Total MER on) the hint names four views by design; every other piece of chrome
-      // must still match v3.3.0 exactly, and the hint must then be the four-view one
+      // with the BFCM launch switch on (and Total MER on) the hint names five views by design; every other piece of chrome
+      // must still match v3.3.0 exactly, and the hint must then be the five-view one
       const bfOn = A.CHANNELS.bfcm && A.CHANNELS.bfcm.enabled === true && A.CHANNELS.mer.enabled === true;
-      const chromeOf = o => o.chromeParts.map((s, i) => (i === 2 && bfOn ? '(channel hint: four views)' : s)).join(' | ');
+      const chromeOf = o => o.chromeParts.map((s, i) => (i === 2 && bfOn ? '(channel hint: five views)' : s)).join(' | ');
       for (const k of ['google', 'meta', 'mer']) {
         const raw = a[k].html === b[k].html;
         check(`${k}: content HTML identical to v3.3.0 (raw ${raw ? 'byte-identical' : 'differs only by esc() quote entities'})`, decode(b[k].html) === a[k].html, firstDiff(a[k].html, decode(b[k].html)));
-        check(`${k}: subline, footnote, channel hint, week ending, window count identical` + (bfOn ? ' (BFCM on: the hint names four views)' : ''),
-          chromeOf(a[k]) === chromeOf(b[k]) && (!bfOn || /^Four views/.test(b[k].chromeParts[2])), `v3.3 ${a[k].chromeParts.join(' | ')}\n        v4   ${b[k].chromeParts.join(' | ')}`);
+        check(`${k}: subline, footnote, channel hint, week ending, window count identical` + (bfOn ? ' (BFCM on: the hint names five views)' : ''),
+          chromeOf(a[k]) === chromeOf(b[k]) && (!bfOn || /^Five views/.test(b[k].chromeParts[2])), `v3.3 ${a[k].chromeParts.join(' | ')}\n        v4   ${b[k].chromeParts.join(' | ')}`);
         check(`${k}: chart data identical`, a[k].charts === b[k].charts);
       }
     }
@@ -881,7 +881,7 @@ async function main() {
       await TA.switchChannel('bfcm'); await flush();
       if (on) check('enabled:true as shipped: switchChannel(bfcm) keeps the view open', TA.channel === 'bfcm' && mounted());
       else check('switchChannel(bfcm) is a no-op while disabled', TA.channel === 'google' && !t.fetchLog.some(isBfcmFetch));
-      check('channel hint names four views only when Total MER and BFCM are both on', /Four views/.test((t.els.channelhint && t.els.channelhint.textContent) || '') === (on && TA.CHANNELS.mer.enabled === true), (t.els.channelhint && t.els.channelhint.textContent) || '');
+      check('channel hint names five views only when Total MER and BFCM are both on', /Five views/.test((t.els.channelhint && t.els.channelhint.textContent) || '') === (on && TA.CHANNELS.mer.enabled === true), (t.els.channelhint && t.els.channelhint.textContent) || '');
       check('esc() also escapes " and \' (spec 23)', typeof TA.esc === 'function' && TA.esc(`<a href="x">'&`) === '&lt;a href=&quot;x&quot;&gt;&#39;&amp;');
       check('__apollo exposes the pure forecast (spec 19)', typeof TA.forecast === 'function');
       // the Save button follows the shipped configWrites + endpointUrl (the view opened in the sandbox to look at it)
@@ -899,7 +899,7 @@ async function main() {
       const n = bfUrls(t.fetchLog);
       check('enabled:true: #bfcm deep link opens the BFCM view', TA.channel === 'bfcm' && !!(V && V._state && V._state.mounted), `channel=${TA.channel}`);
       check('enabled:true: each BFCM tab fetched once on open (the store tab too, v4.1)', n.daily === 1 && n.config === 1 && n.log === 1 && n.store === 1, JSON.stringify(n));
-      check('enabled:true: pill visible and hint names four views', t.els['ch-bfcm'].style.display !== 'none' && /Four views/.test((t.els.channelhint && t.els.channelhint.textContent) || ''));
+      check('enabled:true: pill visible and hint names five views', t.els['ch-bfcm'].style.display !== 'none' && /Five views/.test((t.els.channelhint && t.els.channelhint.textContent) || ''));
     }
 
     // ---- the view on the fixture, 17 Oct 14:00 Toronto (Meta last pulled 31.9 h ago)
@@ -2123,7 +2123,7 @@ async function main() {
 
       // ---- L14: the channel row and its hint follow the enabled channels, not Meta / Total MER alone
       {
-        const off = [["key:'meta', label:'Meta Ads', enabled:true", "key:'meta', label:'Meta Ads', enabled:false"], ["key:'mer', label:'Total MER', enabled:true", "key:'mer', label:'Total MER', enabled:false"]];
+        const off = [["key:'meta', label:'Meta Ads', enabled:true", "key:'meta', label:'Meta Ads', enabled:false"], ["key:'mer', label:'Total MER', enabled:true", "key:'mer', label:'Total MER', enabled:false"], ["key:'december', label:'December', enabled:true", "key:'december', label:'December', enabled:false"]];
         const BFCM_OFF_PATCH = code.includes(BFCM_ON[1]) ? [[BFCM_ON[1], BFCM_ON[0]]] : [];
         const t = bootPage(csv, metaCsv, merCsv, { clock: makeClock('2026-10-17T18:00:00.000Z'), patch: off.concat(BFCM_ON_PATCH) });
         await flush(); await flush();
@@ -2354,7 +2354,7 @@ async function main() {
         const live = b.t.documentStub.getElementById('bf-live'), before = String(live.textContent);
         await b.TA.switchChannel('google'); await flush();
         check('L1 (pass 2): leaving the BFCM view clears #bf-live', /Saved for everyone/.test(before) && live.textContent === '', JSON.stringify([before, live.textContent]));
-        check('L1 (pass 2): closeBfcm clears #bf-live itself', /function closeBfcm\(\)\{[^]*?getElementById\('bf-live'\)[^]*?textContent=''[^]*?\n\}/.test(PAGE_SRC));
+        check('L1 (pass 2): closeDaily clears #bf-live itself', /function closeDaily\(\)\{[^]*?getElementById\('bf-live'\)[^]*?textContent=''[^]*?\n\}/.test(PAGE_SRC));
       }
       check('L2 (pass 2): .bf-stale sits on its own CSS line', /\n  \.bf-stale\{border:1px solid var\(--sale-line\)/.test(PAGE_SRC) && !/\}[ \t]+\.bf-stale\{border/.test(PAGE_SRC));
       {
@@ -2490,6 +2490,24 @@ async function main() {
       check('live: the store card renders (' + st + ' store rows) or says "Store pacing: no data yet", and never breaks the page',
         (st ? /<h2>Store pacing<\/h2>/.test(h) : h.includes('<div id="bf-stores" class="bf-info">Store pacing: no data yet</div>')) && !/Something went wrong/.test(h), String(V._state.storeError));
     }
+  }
+
+  // ---------------------------------------------------------------- v4.2 December view (maths: tools/december-core.test.cjs)
+  section('december view');
+  {
+    const clock = makeClock('2026-12-02T18:00:00.000Z');
+    const daily = BFX.daily.trim().split('\n')[0] + '\n' + ['2026-11-30', '2026-12-01'].map((d, i) => [d, 1000 + i, 12000, 10, 500, 3000, 4, 1, 1, 1, 1, 1, '', 15000, 12, '2026-12-02T17:00:00Z', '2026-12-02T17:00:00Z', '2026-12-02T17:00:00Z'].map(v => '"' + v + '"').join(',')).join('\n');
+    const log = BFX.log.trim() + '\n"900","2026-12-02T16:00:00Z","<img src=x>","budget 2026-12","50000","65","r"';
+    const t = bootPage(csv, metaCsv, merCsv, { clock, bfcm: Object.assign({}, BFX, { daily, log }), location: { hash: '#december', pathname: '/', search: '' } });
+    await flush(); await flush(); await flush();
+    const h = t.els.content.innerHTML;
+    check('#december deep link opens the December view', /class="bf dc"/.test(h), h.slice(0, 200));
+    check('Google 32,500 and Meta 17,500 from the saved 50,000 at 65%', h.includes('spent of $32,500') && h.includes('spent of $17,500') && h.includes('spent of $50,000'));
+    check('only December days are counted (30 Nov is not in the spend)', h.includes('$1,001 <small>spent of $32,500'));
+    check('one December day: no landing figure yet', h.includes('shown after 3 full days'));
+    check('a typed name is text, never markup', !h.includes('<img src=x>') && h.includes('&lt;img src=x&gt;'));
+    check('no em or en dash on the December view', !/[\u2013\u2014]/.test(h));
+    check('four December charts drawn', t.createdCharts.filter(c => /^dc-/.test(c.canvas && c.canvas.id) && !c.destroyed).length === 4);
   }
 
   finish();
