@@ -333,38 +333,38 @@
     return '<section class="dc-notes"><ul><li><b>Google revenue</b> is what Google Ads reports for purchases, on the day of the purchase. The newest 2 days can still rise.</li>'
       + '<li><b>Meta revenue</b> is what Meta reports (7 days after a click, 1 day after a view), on the day of the ad. It keeps filling in for about 7 days.</li>'
       + '<li><b>Store sales</b> are all three Shopify stores in CAD, after discounts, before shipping and tax.</li>'
-      + '<li><b>Plan</b> is the saved December budget spread evenly over 31 days. <b>Return</b> is revenue for every $1 of ad spend.</li></ul></section>';
+      + '<li><b>Plan</b> is the saved December budget spread evenly over 31 days. <b>Return</b> (ROAS) is revenue for every $1 of ad spend.</li></ul></section>';
   }
 
-  // ---------------------------------------------------------------- charts: one measure per plot, the same four plots always
+  // ---------------------------------------------------------------- charts: one measure per plot, the same six plots always
   function chartsHTML() {
     const cell = (s, k, title) => '<figure class="dc-fig"><figcaption>' + title + '</figcaption><div class="dc-box"><canvas id="dc-' + s + '-' + k + '" role="img" aria-label="' + title + ', each December day. The figures are in the Every day table."></canvas></div></figure>';
-    return '<section class="card"><div class="cardhead"><h2>Day by day</h2><div class="legend"><span><i class="bf-sw g"></i>Google</span><span><i class="bf-sw m"></i>Meta</span><span><i class="dc-lite"></i>Still filling in</span><span><i class="dc-dash"></i>Even plan</span><span><i class="dc-dash dot"></i>Revenue needed that day</span></div></div>'
-      + (typeof ctx.Chart === 'function' ? '<div class="dc-charts">' + cell('google', 'spend', 'Google spend') + cell('meta', 'spend', 'Meta spend') + cell('google', 'rev', 'Google revenue') + cell('meta', 'rev', 'Meta revenue') + '</div>' : '<p class="bf-note">The charts could not load. The figures are in the tables below.</p>') + '</section>';
+    return '<section class="card"><div class="cardhead"><h2>Day by day</h2><div class="legend"><span><i class="bf-sw g"></i>Google</span><span><i class="bf-sw m"></i>Meta</span><span><i class="dc-lite"></i>Still filling in</span><span><i class="dc-dash"></i>Even plan / ROAS target</span><span><i class="dc-dash dot"></i>Revenue needed that day</span></div></div>'
+      + (typeof ctx.Chart === 'function' ? '<div class="dc-charts">' + cell('google', 'spend', 'Google spend') + cell('meta', 'spend', 'Meta spend') + cell('google', 'rev', 'Google revenue') + cell('meta', 'rev', 'Meta revenue') + cell('google', 'roas', 'Google daily ROAS') + cell('meta', 'roas', 'Meta daily ROAS') + '</div>' : '<p class="bf-note">The charts could not load. The figures are in the tables below.</p>') + '</section>';
   }
   function drawCharts() {
     if (typeof ctx.Chart !== 'function') return;
     const all = C.eachDay(D.START, D.END), by = {}; S.rows.forEach(r => { by[r.date] = r; });
-    const val = (s, k) => all.map(d => by[d] && by[d][s] && fin(by[d][s][k]) ? by[d][s][k] : null);
+    const val = (s, k) => all.map(d => { const o = by[d] && by[d][s], v = !o ? null : k === 'roas' ? div(o.revenue, o.spend) : o[k]; return fin(v) ? v : null; });
     const peak = k => Math.max(0, ...val('google', k).concat(val('meta', k)).filter(fin));
-    ['google', 'meta'].forEach(s => ['spend', 'rev'].forEach(k => {
+    ['google', 'meta'].forEach(s => ['spend', 'rev', 'roas'].forEach(k => {
       const cv = $('dc-' + s + '-' + k); if (!cv) return;
-      const c = S.view[s], spend = k === 'spend', data = val(s, spend ? 'spend' : 'revenue');
-      const line = spend ? all.map(() => c.evenPerDay) : val(s, 'spend').map(v => v == null ? null : v * c.target);
+      const c = S.view[s], spend = k === 'spend', roas = k === 'roas', data = val(s, k === 'rev' ? 'revenue' : k);
+      const line = spend || roas ? all.map(() => spend ? c.evenPerDay : c.target) : val(s, 'spend').map(v => v == null ? null : v * c.target);
       const lite = all.map(d => !spend && C.lagTag(s, d, S.today));
-      // the two spend plots share a top, and so do the two revenue plots: bar heights compare across channels
-      const top = spend ? Math.max(peak('spend'), S.view.google.evenPerDay, S.view.meta.evenPerDay) : Math.max(peak('revenue'), ...['google', 'meta'].map(q => Math.max(0, ...val(q, 'spend').filter(fin)) * S.view[q].target));
+      // the two plots of one measure share a top: bar heights compare across channels
+      const top = spend ? Math.max(peak('spend'), S.view.google.evenPerDay, S.view.meta.evenPerDay) : roas ? Math.max(peak('roas'), S.view.google.target, S.view.meta.target) : Math.max(peak('revenue'), ...['google', 'meta'].map(q => Math.max(0, ...val(q, 'spend').filter(fin)) * S.view[q].target));
       const mag = Math.pow(10, Math.floor(Math.log10((top || 1) / 4))), step = [1, 2, 2.5, 5, 10].map(k => k * mag).find(k => k * 5 >= (top || 1) * 1.02) || 10 * mag, max = Math.ceil((top || 1) * 1.02 / step) * step;
       const tick = { color: '#9CA3AF', font: { family: 'JetBrains Mono', size: 10 } };
       charts.push(new ctx.Chart(cv, {
         data: { labels: all.map(dshort), datasets: [
-          { type: 'bar', label: NAME[s] + (spend ? ' spend' : ' revenue'), data, backgroundColor: all.map((d, i) => lite[i] ? rgba(COL[s], 0.35) : COL[s]), borderColor: COL[s], borderWidth: all.map((d, i) => lite[i] ? 1 : 0), borderRadius: 4, borderSkipped: 'bottom', maxBarThickness: 18, order: 2 },
-          { type: 'line', label: spend ? 'Even plan' : 'Needed for ' + tx(c.target), data: line, borderColor: COL.plan, borderWidth: 1.5, borderDash: spend ? [6, 4] : [2, 3], stepped: spend ? false : 'middle', pointRadius: !spend && line.filter(fin).length < 2 ? 3 : 0, pointBackgroundColor: COL.plan, pointHitRadius: 0, order: 1 }] },
+          { type: 'bar', label: NAME[s] + (spend ? ' spend' : roas ? ' ROAS' : ' revenue'), data, backgroundColor: all.map((d, i) => lite[i] ? rgba(COL[s], 0.35) : COL[s]), borderColor: COL[s], borderWidth: all.map((d, i) => lite[i] ? 1 : 0), borderRadius: 4, borderSkipped: 'bottom', maxBarThickness: 18, order: 2 },
+          { type: 'line', label: spend ? 'Even plan' : roas ? 'Target' : 'Needed for ' + tx(c.target), data: line, borderColor: COL.plan, borderWidth: 1.5, borderDash: spend || roas ? [6, 4] : [2, 3], stepped: spend || roas ? false : 'middle', pointRadius: !spend && line.filter(fin).length < 2 ? 3 : 0, pointBackgroundColor: COL.plan, pointHitRadius: 0, order: 1 }] },
         options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
           plugins: { legend: { display: false }, tooltip: { backgroundColor: '#050816', borderColor: 'rgba(42,174,224,0.5)', borderWidth: 1, padding: 10, titleFont: { family: 'Space Grotesk' }, bodyFont: { family: 'JetBrains Mono' },
-            callbacks: { title: i => i.length ? dlong(all[i[0].dataIndex]) : '', label: i => i.dataset.label + ': ' + (fin(i.parsed.y) ? m$(i.parsed.y) : 'no data'),
-              afterBody: i => { if (!i.length) return []; const r = by[all[i[0].dataIndex]], o = r && r[s], out = []; if (o && !spend) out.push('Return: ' + x(div(o.revenue, o.spend))); if (i[0] && lite[i[0].dataIndex] && o) out.push('Still filling in'); return out; } } } },
-          scales: { x: { grid: { display: false }, ticks: Object.assign({ maxRotation: 0, autoSkip: true, autoSkipPadding: 14 }, tick) }, y: { min: 0, max, grid: { color: 'rgba(148,163,184,0.10)' }, ticks: Object.assign({ stepSize: step, callback: v => '$' + (v >= 1000 ? (v / 1000) + 'k' : v) }, tick) } } },
+            callbacks: { title: i => i.length ? dlong(all[i[0].dataIndex]) : '', label: i => i.dataset.label + ': ' + (fin(i.parsed.y) ? (roas ? x(i.parsed.y) : m$(i.parsed.y)) : 'no data'),
+              afterBody: i => { if (!i.length) return []; const r = by[all[i[0].dataIndex]], o = r && r[s], out = []; if (o && k === 'rev') out.push('ROAS: ' + x(div(o.revenue, o.spend))); if (o && roas) out.push(m$(o.revenue) + ' from ' + m$(o.spend)); if (i[0] && lite[i[0].dataIndex] && o) out.push('Still filling in'); return out; } } } },
+          scales: { x: { grid: { display: false }, ticks: Object.assign({ maxRotation: 0, autoSkip: true, autoSkipPadding: 14 }, tick) }, y: { min: 0, max, grid: { color: 'rgba(148,163,184,0.10)' }, ticks: Object.assign({ stepSize: step, callback: v => roas ? +v.toFixed(1) + 'x' : '$' + (v >= 1000 ? (v / 1000) + 'k' : v) }, tick) } } },
       }));
     }));
   }

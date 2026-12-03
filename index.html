@@ -359,7 +359,7 @@
     <button class="channel" id="ch-meta" data-channel="meta" aria-pressed="false"><span class="mark">M</span>Meta Ads</button>
     <button class="channel" id="ch-mer" data-channel="mer" aria-pressed="false"><span class="mark">Σ</span>Total MER</button>
     <button class="channel" id="ch-bfcm" data-channel="bfcm" aria-pressed="false"><span class="mark">B</span>BFCM 2026</button>
-    <button class="channel" id="ch-december" data-channel="december" aria-pressed="false"><span class="mark">D</span>December</button>
+    <button class="channel" id="ch-december" data-channel="december" aria-pressed="false"><span class="mark">D</span>December 26</button>
     <span class="hint" id="channelhint">Two views, one report. Each channel counts its own sales.</span>
   </div>
 
@@ -501,7 +501,7 @@ const CHANNELS = {
   },
   // v4.2 December 2026: daily pacing for Google and Meta plus the budget split (december-core.js + december-view.js). Reads
   // the SAME tabs and saves through the SAME endpoint as bfcm (its urls), key "budget 2026-12". configWrites hides the save controls only.
-  december: { key:'december', label:'December', enabled:true, configWrites:true, refreshMs: 900000,
+  december: { key:'december', label:'December 26', enabled:true, configWrites:true, refreshMs: 900000,
     subline: 'Prepared by Elite Brands · December 2026 daily pacing · All figures CAD · Toronto days',
     footnote: '· Performance Marketing · Figures update twice a day and count full Toronto days · Questions: reply to your weekly email',
   },

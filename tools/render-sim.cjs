@@ -2123,7 +2123,7 @@ async function main() {
 
       // ---- L14: the channel row and its hint follow the enabled channels, not Meta / Total MER alone
       {
-        const off = [["key:'meta', label:'Meta Ads', enabled:true", "key:'meta', label:'Meta Ads', enabled:false"], ["key:'mer', label:'Total MER', enabled:true", "key:'mer', label:'Total MER', enabled:false"], ["key:'december', label:'December', enabled:true", "key:'december', label:'December', enabled:false"]];
+        const off = [["key:'meta', label:'Meta Ads', enabled:true", "key:'meta', label:'Meta Ads', enabled:false"], ["key:'mer', label:'Total MER', enabled:true", "key:'mer', label:'Total MER', enabled:false"], ["key:'december', label:'December 26', enabled:true", "key:'december', label:'December 26', enabled:false"]];
         const BFCM_OFF_PATCH = code.includes(BFCM_ON[1]) ? [[BFCM_ON[1], BFCM_ON[0]]] : [];
         const t = bootPage(csv, metaCsv, merCsv, { clock: makeClock('2026-10-17T18:00:00.000Z'), patch: off.concat(BFCM_ON_PATCH) });
         await flush(); await flush();
@@ -2507,7 +2507,10 @@ async function main() {
     check('one December day: no landing figure yet', h.includes('shown after 3 full days'));
     check('a typed name is text, never markup', !h.includes('<img src=x>') && h.includes('&lt;img src=x&gt;'));
     check('no em or en dash on the December view', !/[\u2013\u2014]/.test(h));
-    check('four December charts drawn', t.createdCharts.filter(c => /^dc-/.test(c.canvas && c.canvas.id) && !c.destroyed).length === 4);
+    const dc = t.createdCharts.filter(c => /^dc-/.test(c.canvas && c.canvas.id) && !c.destroyed), ro = dc.find(c => c.canvas.id === 'dc-google-roas');
+    check('six December charts drawn: spend, revenue and ROAS for each channel', dc.length === 6);
+    check('daily ROAS = that day\'s revenue / spend, against the target line', !!ro && Math.abs(ro.config.data.datasets[0].data[0] - 12000 / 1001) < 1e-9 && ro.config.data.datasets[0].data[1] === null && ro.config.data.datasets[1].data.every(v => v === 12));
+    check('the pill says December 26', />December 26<\/button>/.test(html));
   }
 
   finish();
